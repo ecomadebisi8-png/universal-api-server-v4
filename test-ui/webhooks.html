@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Webhooks — Universal API Server v4</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="webhooks.html">
+<div class="shell">
+
+  <section class="hero">
+    <h1>Webhook <span class="grad">outbox</span></h1>
+    <p>Subscribe a URL to your account's events. The server signs every payload (<span class="mono">X-UAS-Signature</span>), delivers with retries and exponential backoff (2m → 1h, 8 attempts), and dead-letters failures where you can see them. Built on the v3.3 real-time event bus.</p>
+  </section>
+
+  <div class="card">
+    <div class="card-title">➕ Register a webhook</div>
+    <div class="card-desc">POST /api/v1/webhooks — https only (a webhook over plain http would leak the payload). The secret is shown once, like API keys.</div>
+    <div class="field"><label>Payload URL (https)</label><input class="input" id="wh-url" placeholder="https://your-app.example.com/uas-hook"></div>
+    <div class="field"><label>Events (comma-separated, or leave empty to load the catalog below)</label><input class="input" id="wh-events" placeholder="item.created, api_key.created"></div>
+    <div class="field"><label>Description (optional)</label><input class="input" id="wh-desc" placeholder="my test endpoint"></div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="btn primary" onclick="registerWebhook()">Register</button>
+      <button class="btn ghost" onclick="loadCatalog()">Load event catalog</button>
+      <button class="btn ghost" onclick="listWebhooks()">Refresh list</button>
+    </div>
+    <div class="mono" id="wh-secret-out" style="margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--card);word-break:break-all;font-size:13px;color:var(--muted)">// the secret appears here once</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">📮 Your webhooks</div>
+    <div class="card-desc">GET /api/v1/webhooks — secrets are masked. Click a webhook to inspect its outbox.</div>
+    <div class="record-grid" id="wh-grid"><div class="console-empty">// register a webhook or hit refresh</div></div>
+  </div>
+
+  <div class="card" id="detail-card" style="display:none">
+    <div class="card-title">📦 Outbox — <span class="mono" id="detail-url"></span></div>
+    <div class="card-desc" id="detail-meta"></div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="btn" onclick="sendTest()">Send signed test</button>
+      <button class="btn ghost" onclick="loadDeliveries()">Refresh deliveries</button>
+      <button class="btn ghost" onclick="toggleActive()">Pause / resume</button>
+      <button class="btn danger" onclick="deleteWebhook()">Delete</button>
+    </div>
+    <div class="record-grid" id="del-grid" style="margin-top:10px"><div class="console-empty">// trigger an event (e.g. create an item on the Database page) — the cron delivers within a couple of minutes</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">📥 Built-in test inbox <span class="pill green">no external service needed</span></div>
+    <div class="card-desc">Point a webhook at <span class="mono" id="inbox-url-label"></span> and every real event lands here, signed and verified — the worker is its own receiver, so nothing to deploy on your side. Watch deliveries arrive below as you trigger them.</div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="btn primary" onclick="createInboxWebhook()">Create webhook → inbox</button>
+      <button class="btn" onclick="loadInbox()">Refresh inbox</button>
+      <button class="btn danger" onclick="clearInbox()">Clear inbox</button>
+    </div>
+    <div class="record-grid" id="inbox-grid" style="margin-top:10px"><div class="console-empty">// create the webhook above, then open the Database page and POST an item — the signed landing appears here within a minute</div></div>
+  </div>
+
+  <div class="grid two">
+    <div class="card">
+      <div class="card-title">🧪 Event catalog</div>
+      <div class="card-desc">GET /api/v1/webhooks/events — subscribe to any of these.</div>
+      <div class="record-grid" id="catalog-grid"><div class="console-empty">// load the catalog</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🔏 Verify a signature (Node.js)</div>
+      <div class="card-desc">Your receiver recomputes the HMAC and compares — and rejects old timestamps (anti-replay, 5 min).</div>
+      <div class="mono" style="font-size:12.5px;white-space:pre-wrap;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--card)">const crypto = require('crypto')
+const sig = req.headers['x-uas-signature']
+const [tPart, vPart] = sig.split(',')
+const t = Number(tPart.slice(2)), v = vPart.slice(3)
+if (Date.now() / 1000 - t > 300) reject('stale')
+const digest = crypto.createHmac('sha256', SECRET)
+  .update(t + '.' + rawBody).digest('hex')
+if (digest !== v) reject('forged')
+// payload: { id, type, created_at, data:{...} }</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">📡 Response console</div>
+    <div class="console">
+      <div class="console-head"><span>live</span><span style="flex:1"></span>
+        <button class="btn small ghost" onclick="clearConsole()">clear</button>
+      </div>
+      <div class="console-body" id="console"><div class="console-empty">// responses appear here</div></div>
+    </div>
+  </div>
+
+</div>
+<style>
+  .field{display:block;margin:12px 0 4px;font-size:12px;color:var(--muted)}
+  .field .input{margin-top:4px}
+</style>
+<script src="assets/app.js"></script>
+<script>
+  function clearConsole() { document.getElementById('console').innerHTML = '<div class="console-empty">// responses appear here</div>' }
+  const g = (id) => document.getElementById(id).value.trim()
+  let selected = null
+
+  async function loadCatalog() {
+    const r = await api('GET', '/api/v1/webhooks/events')
+    consoleLog('console', 'GET', '/api/v1/webhooks/events', r)
+    renderCards('catalog-grid', (r.data?.event_types ?? []).map((t) => ({ t })), [
+      { label: 'event type', get: (e) => e.t, key: 't', mono: true, copy: true },
+    ])
+  }
+
+  async function registerWebhook() {
+    if (!Store.token) return toast('err', 'No session', 'Login on the Auth page first')
+    const url = g('wh-url')
+    if (!url) return toast('err', 'URL required', 'https only')
+    const events = g('wh-events') ? g('wh-events').split(',').map((s) => s.trim()).filter(Boolean) : ['item.created']
+    const r = await api('POST', '/api/v1/webhooks', { url, events, description: g('wh-desc') })
+    consoleLog('console', 'POST', '/api/v1/webhooks', r)
+    const out = document.getElementById('wh-secret-out')
+    if (r.status === 201) {
+      out.textContent = r.data.webhook.secret // untrusted server output → textContent
+      out.style.color = 'var(--cyan)'
+      out.title = r.data.webhook.secret
+      toast('ok', 'Registered', 'Secret shown once — save it')
+      listWebhooks()
+    } else {
+      out.textContent = `error ${r.status}: ${JSON.stringify(r.data).slice(0, 200)}`
+      out.style.color = 'var(--red)'
+    }
+  }
+
+  async function listWebhooks() {
+    if (!Store.token) return toast('err', 'No session', 'Login first')
+    const r = await api('GET', '/api/v1/webhooks')
+    consoleLog('console', 'GET', '/api/v1/webhooks', r)
+    const rows = r.data?.webhooks ?? []
+    renderCards('wh-grid', rows, [
+      { label: 'url', get: (w) => w.url, mono: true },
+      { label: 'events', get: (w) => { try { return JSON.parse(w.events).join(', ') } catch { return w.events } } },
+      { label: 'state', get: (w) => w.active ? 'ACTIVE' : 'PAUSED', color: (w) => w.active ? 'var(--green)' : 'var(--red)' },
+      { label: 'secret', get: (w) => w.secret, color: () => 'var(--muted)' },
+      { label: 'id', get: (w) => w.id, mono: true, copy: true },
+    ])
+    document.getElementById('wh-grid').querySelectorAll('.record').forEach((card, i) => {
+      card.style.cursor = 'pointer'
+      card.onclick = () => selectWebhook(rows[i])
+    })
+  }
+
+  async function selectWebhook(w) {
+    if (!w) return
+    selected = w
+    const r = await api('GET', `/api/v1/webhooks/${w.id}`)
+    consoleLog('console', 'GET', `/api/v1/webhooks/${w.id}`, r)
+    document.getElementById('detail-card').style.display = ''
+    document.getElementById('detail-url').textContent = w.url
+    const evs = (() => { try { return JSON.parse(w.events).join(', ') } catch { return w.events } })()
+    document.getElementById('detail-meta').textContent = `events: ${evs} · ${w.active ? 'active' : 'paused'}`
+    loadDeliveries()
+  }
+
+  async function loadDeliveries() {
+    if (!selected) return
+    const r = await api('GET', `/api/v1/webhooks/${selected.id}/deliveries`)
+    consoleLog('console', 'GET', '/api/v1/webhooks/' + selected.id + '/deliveries', r)
+    const rows = r.data?.deliveries ?? []
+    if (!rows.length) {
+      document.getElementById('del-grid').innerHTML = '<div class="console-empty">// no deliveries yet — trigger an event and wait a minute or two for the cron</div>'
+      return
+    }
+    const box = document.getElementById('del-grid')
+    // untrusted values → esc(); body/signature shown raw on click
+    box.innerHTML = rows.map((d) => `
+      <div class="record">
+        <div class="rec-row"><span class="rec-k">event</span><span class="rec-v mono">${esc(d.event_type)}</span></div>
+        <div class="rec-row"><span class="rec-k">status</span><span class="rec-v" style="color:${d.status === 'delivered' ? 'var(--green)' : d.status === 'dead' ? 'var(--red)' : 'var(--muted)'}">${esc(d.status)}</span></div>
+        <div class="rec-row"><span class="rec-k">attempts</span><span class="rec-v">${d.attempts}</span></div>
+        <div class="rec-row"><span class="rec-k">http</span><span class="rec-v mono">${esc(String(d.response_code ?? '—'))}</span></div>
+        <div class="rec-row"><span class="rec-k">last error</span><span class="rec-v">${esc(d.last_error ?? '—')}</span></div>
+        <div class="rec-row"><span class="rec-k">signature</span><span class="rec-v mono" style="font-size:11px" onclick="copyValue(this.textContent,'signature header')">${esc(d.signature)}</span></div>
+        <div class="rec-row"><span class="rec-k">created</span><span class="rec-v mono">${esc(fmtT(d.created_at))}</span></div>
+      </div>`).join('')
+  }
+
+  async function sendTest() {
+    if (!selected) return
+    const r = await api('POST', `/api/v1/webhooks/${selected.id}/test`)
+    consoleLog('console', 'POST', '/api/v1/webhooks/' + selected.id + '/test', r)
+    toast(r.status === 200 ? 'ok' : 'err', r.status === 200 ? 'Endpoint accepted' : 'Endpoint rejected', `http ${r.data?.http_status ?? '—'}`)
+  }
+
+  async function toggleActive() {
+    if (!selected) return
+    const active = !selected.active
+    const r = await api('PATCH', `/api/v1/webhooks/${selected.id}`, { active })
+    consoleLog('console', 'PATCH', '/api/v1/webhooks/' + selected.id, r)
+    if (r.status === 200) { selected.active = active ? 1 : 0; toast('ok', active ? 'Resumed' : 'Paused', ''); listWebhooks(); }
+  }
+
+  /* -- built-in test inbox (v3.8) -- */
+  function inboxUrl() { return Store.base.replace(/\/$/, '') + '/api/v1/webhooks/inbox' }
+
+  function createInboxWebhook() {
+    if (!Store.token) { toast('err', 'No session', 'Login on the Auth page first'); return }
+    document.getElementById('wh-url').value = inboxUrl()
+    document.getElementById('wh-events').value = 'item.created, api_key.created, app.created'
+    document.getElementById('wh-desc').value = 'built-in inbox test'
+    registerWebhook()
+  }
+
+  async function loadInbox() {
+    if (!Store.token) { toast('err', 'No session', 'Login first'); return }
+    const r = await api('GET', '/api/v1/webhooks/inbox')
+    consoleLog('console', 'GET', '/api/v1/webhooks/inbox', r)
+    const rows = r.data?.deliveries ?? []
+    const box = document.getElementById('inbox-grid')
+    if (!rows.length) {
+      box.innerHTML = '<div class="console-empty">// nothing yet — create the webhook, then trigger an event (Database page → POST item). Landings appear within ~1 minute.</div>'
+      return
+    }
+    box.innerHTML = rows.map((d) => {
+      let payload = '—'
+      try {
+        const parsed = JSON.parse(d.body)
+        payload = JSON.stringify(parsed.data ?? parsed, null, 1)
+        if (payload.length > 260) payload = payload.slice(0, 260) + '…'
+      } catch { payload = d.body?.slice(0, 120) + '…' }
+      return `
+      <div class="record">
+        <div class="rec-row"><span class="rec-k">event</span><span class="rec-v mono">${esc(d.event_type)}</span></div>
+        <div class="rec-row"><span class="rec-k">signature</span>
+          <span class="rec-v mono" style="font-size:11px;color:${d.verified ? 'var(--green)' : 'var(--red)'}" onclick="copyValue(this.textContent,'signature')">${esc(d.signature ?? 'none')}</span></div>
+        <div class="rec-row"><span class="rec-k">verified</span>
+          <span class="rec-v" style="color:${d.verified ? 'var(--green)' : 'var(--red)'}">${d.verified ? '✔ HMAC valid' : '✘ ' + esc(d.receive_note ?? 'failed')}</span></div>
+        <div class="rec-row"><span class="rec-k">received</span><span class="rec-v mono">${esc(fmtT(d.created_at))}</span></div>
+        <div class="rec-row"><span class="rec-k">payload</span></div>
+        <pre class="mono" style="margin:0;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--card);white-space:pre-wrap;font-size:11.5px;max-height:150px;overflow:auto">${esc(payload)}</pre>
+      </div>`
+    }).join('')
+  }
+
+  async function clearInbox() {
+    if (!Store.token) { toast('err', 'No session', 'Login first'); return }
+    if (!confirm('Clear all inbox rows?')) return
+    const r = await api('DELETE', '/api/v1/webhooks/inbox')
+    consoleLog('console', 'DELETE', '/api/v1/webhooks/inbox', r)
+    if (r.status === 200) { toast('ok', 'Inbox cleared', r.data?.removed + ' removed'); loadInbox() }
+  }
+
+  async function deleteWebhook() {
+    if (!selected) return
+    if (!confirm('Delete this webhook? Pending deliveries are cancelled.')) return
+    const r = await api('DELETE', `/api/v1/webhooks/${selected.id}`)
+    consoleLog('console', 'DELETE', '/api/v1/webhooks/' + selected.id, r)
+    if (r.status === 200) { selected = null; document.getElementById('detail-card').style.display = 'none'; toast('ok', 'Deleted', ''); listWebhooks() }
+  }
+
+  function fmtT(ts) {
+    if (!ts) return '—'
+    const d = new Date(String(ts).replace(' ', 'T') + 'Z')
+    if (isNaN(d.getTime())) return String(ts)
+    return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('inbox-url-label').textContent = inboxUrl()
+    if (Store.token) { listWebhooks(); loadCatalog(); loadInbox() }
+  })
+</script>
+</body>
+</html>

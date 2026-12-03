@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Profile — Universal API Server v4</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="profile.html">
+<div class="shell">
+
+  <section class="hero">
+    <h1>Your <span class="grad">profile</span></h1>
+    <p>Every account gets its own profile picture. Pick a file → it uploads straight to Backblaze B2 (never through the server) → the picture shows up in the token bar on every page, and comes back on every login.</p>
+  </section>
+
+  <div class="card">
+    <div class="card-title">🖼️ Profile picture</div>
+    <div class="card-desc">JPG, PNG, WebP, GIF or AVIF · 5 MB max · stored at <span class="mono">avatars/<your-id>.ext</span> in B2.</div>
+
+    <div style="display:flex;gap:22px;align-items:center;flex-wrap:wrap;margin-top:12px">
+      <div class="avatar-frame" id="av-frame"><div class="avatar-placeholder">👤</div></div>
+      <div style="flex:1;min-width:240px">
+        <label class="drop-hint" id="av-drop">
+          <input type="file" id="av-file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif">
+          <div style="font-weight:600">Choose an image <span style="color:var(--muted)">or drop one here</span></div>
+          <div class="small muted" style="margin-top:4px">Square-ish pictures look best</div>
+        </label>
+        <div class="row" style="margin-top:10px">
+          <button class="btn primary" onclick="uploadAvatar()">Upload & set</button>
+          <button class="btn ghost" onclick="removeAvatar()">Remove</button>
+        </div>
+        <div class="small muted" style="margin-top:8px" id="av-file-name">no file selected</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">👤 Identity</div>
+    <div class="card-desc">GET /api/v1/profile/me — the account behind the session token.</div>
+    <div class="record-grid" id="profile-grid"><div class="console-empty">// log in to see your identity card</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">🗺️ How the bytes travel</div>
+    <div class="endpoint-terms">
+      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/profile/avatar/upload</span><span class="grow"></span><span class="pill green">one call: raw bytes in, stored + attached</span></div>
+      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/profile/avatar/display-url</span><span class="grow"></span><span class="pill">signed read URL, 5 min</span></div>
+      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/profile/me</span><span class="grow"></span><span class="pill">identity + avatar + display URL</span></div>
+      <div class="endpoint"><span class="chip delete">DEL</span><span class="path">/api/v1/profile/avatar</span><span class="grow"></span><span class="pill red">remove</span></div>
+      <div class="hint" style="margin-top:8px">Buckets only allow GET from the browser (B2's web CORS form can't grant PUT), so uploads ride through the Worker — no CORS anywhere in the path. Presigned-direct uploads stay available at <span class="mono">/avatar/upload-url</span> for when you need big files (video/PDF) later.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">📡 Response console</div>
+    <div class="console">
+      <div class="console-head"><span>live</span><span style="flex:1"></span>
+        <button class="btn small ghost" onclick="clearConsole()">clear</button>
+      </div>
+      <div class="console-body" id="console"><div class="console-empty">// responses appear here</div></div>
+    </div>
+  </div>
+
+</div>
+<script src="assets/app.js"></script>
+<script>
+  function clearConsole() { document.getElementById('console').innerHTML = '<div class="console-empty">// responses appear here</div>' }
+
+  function renderProfile(me) {
+    const row = me?.user && me.user.email
+      ? [{ ...me.user, avatar_url: me.avatar_url, created_at: me.created_at }]
+      : []
+    renderCards('profile-grid', row, [
+      { label: 'email', key: 'email' },
+      { label: 'role', get: (u) => (u.role || 'user').toUpperCase(), color: (u) => u.role === 'admin' ? 'var(--cyan)' : 'var(--muted)' },
+      { label: 'user id', key: 'id', mono: true, copy: true },
+      { label: 'member since', get: (u) => fmtP(u.created_at) },
+    ])
+
+    const frame = document.getElementById('av-frame')
+    if (!frame) return
+    if (me?.avatar_url && me?.avatar_display_url) {
+      frame.innerHTML = `<img src="${esc(me.avatar_display_url)}" alt="avatar"` +
+        ` data-avatar-retry="0" onerror="profileAvatarImgError(this)">`
+    } else if (me?.avatar_url) {
+      // stored but the signed link expired — mint a fresh one, then render
+      refreshAvatarDisplay().then(() => renderProfile(me))
+    } else {
+      frame.innerHTML = `<div class="avatar-placeholder">${esc(initialsOf(Store.email || '?'))}</div>`
+    }
+  }
+  /** Expired/403 big avatar: re-mint the link once, then show initials. */
+  function profileAvatarImgError(img) {
+    const tries = Number(img.dataset.avatarRetry || '0')
+    if (tries === 0) {
+      img.dataset.avatarRetry = '1'
+      refreshAvatarDisplay().then(() => {
+        if (Store.avatarDisplay) img.src = Store.avatarDisplay
+        else img.replaceWith(Object.assign(document.createElement('div'), { className: 'avatar-placeholder', textContent: initialsOf(Store.email || '?') }))
+      })
+    } else {
+      img.replaceWith(Object.assign(document.createElement('div'), { className: 'avatar-placeholder', textContent: initialsOf(Store.email || '?') }))
+    }
+  }
+
+  function fmtP(ts) {
+    if (!ts) return '—'
+    const d = new Date(ts)
+    if (isNaN(d)) return String(ts)
+    const day = String(d.getDate()).padStart(2, '0')
+    const mon = d.toLocaleString('en', { month: 'short' })
+    const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    return `${day} ${mon} ${d.getFullYear()}, ${time}`
+  }
+
+  async function refreshMe() {
+    if (!Store.token) { renderProfile(null); toast('err', 'No session', 'Login on the Auth page first'); return }
+    const r = await api('GET', '/api/v1/profile/me')
+    consoleLog('console', 'GET', '/api/v1/profile/me', r)
+    if (r.status === 200) renderProfile(r.data)
+    else renderProfile(null)
+    renderTokenBar()
+  }
+
+  async function uploadAvatar() {
+    const fileInput = document.getElementById('av-file')
+    const file = fileInput.files?.[0]
+    if (!file) return toast('err', 'No file', 'Choose an image first')
+    if (file.size > 5 * 1024 * 1024) return toast('err', 'Too large', '5 MB max')
+
+    toast('info', 'Uploading…', 'Sending the image to the server, which stores it in B2')
+
+    // One call: raw bytes → Worker → B2 → attached to your account.
+    // (Browser→B2 direct needs bucket CORS for PUT; the B2 web form can't set
+    //  that, so small files ride through the Worker instead.)
+    const res = await fetch(`${Store.base}/api/v1/profile/avatar/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type,
+        'Authorization': `Bearer ${Store.token}`,
+      },
+      body: file,
+    })
+    const text = await res.text()
+    let data = null
+    try { data = text ? JSON.parse(text) : null } catch { data = text }
+    consoleLog('console', 'POST', '/api/v1/profile/avatar/upload', { status: res.status, data })
+    if (res.status !== 200) {
+      return toast('err', 'Upload failed', data?.message || `server answered ${res.status}`)
+    }
+
+    toast('ok', 'Profile picture set', 'It now shows in the token bar on every page')
+    await loadProfile()  // pulls the fresh signed display url too
+    refreshMe()
+  }
+
+  async function removeAvatar() {
+    const r = await api('DELETE', '/api/v1/profile/avatar')
+    consoleLog('console', 'DELETE', '/api/v1/profile/avatar', r)
+    if (r.status === 200) { Store.avatar = ''; renderTokenBar(); refreshMe(); toast('ok', 'Removed', 'Avatar cleared') }
+  }
+
+  // file picker + drag/drop plumbing
+  document.addEventListener('DOMContentLoaded', () => {
+    const drop = document.getElementById('av-drop')
+    const input = document.getElementById('av-file')
+    input.addEventListener('change', () => {
+      const f = input.files?.[0]
+      document.getElementById('av-file-name').textContent = f ? `${f.name} · ${(f.size / 1024).toFixed(0)} KB` : 'no file selected'
+    })
+    ;['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent)' }))
+    ;['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.style.borderColor = '' }))
+    drop.addEventListener('drop', (e) => {
+      const f = e.dataTransfer?.files?.[0]
+      if (!f) return
+      const dt = new DataTransfer()
+      dt.items.add(f)
+      input.files = dt.files
+      input.dispatchEvent(new Event('change'))
+    })
+    setTimeout(refreshMe, 80)
+  })
+</script>
+</body>
+</html>

@@ -1,0 +1,56 @@
+/* ============================================================
+   Shared types
+   ============================================================ */
+
+export type JWTPayload = {
+  sub: string
+  email: string
+  role?: string
+  iat?: number
+  exp?: number
+  typ?: string
+  [key: string]: unknown
+}
+
+export type Bindings = {
+  DB: D1Database
+  JWT_SECRET: string
+  ENVIRONMENT: string
+  CORS_ORIGINS?: string
+  /** Explicit opt-in for leaking dev OTP codes in API responses (never set in production) */
+  DEV_OTP_ECHO?: string
+  /** Comma-separated owner emails allowed into /api/v1/admin */
+  ADMIN_EMAILS?: string
+  /** Timezone for pretty timestamps (health endpoint etc.) */
+  DISPLAY_TIMEZONE?: string
+  /** v3.3 kill switch for the real-time module ('false' disables /events + /sync) */
+  REALTIME_ENABLED?: string
+  /** Backblaze B2 (S3-compatible) credentials — all are worker secrets */
+  B2_KEY_ID?: string
+  B2_APP_KEY?: string
+  B2_BUCKET?: string
+  /** S3 endpoint host, e.g. s3.us-west-004.backblazeb2.com */
+  B2_ENDPOINT?: string
+  /** Bucket region, e.g. us-west-004 */
+  B2_REGION?: string
+  /** v3.4 Workers AI binding */
+  AI?: Ai
+  /** v3.6 kill switch for persistent conversations + user memory ('false' disables) */
+  AI_MEMORY_ENABLED?: string
+  /** v3.7 kill switch for webhook subscriptions ('false' disables) */
+  WEBHOOKS_ENABLED?: string
+}
+
+export type Variables = {
+  user?: JWTPayload
+  apiKey?: {
+    id: string
+    name: string
+    permissions: string[]
+    user_id?: string | null
+    /** v3.4: 'owner' (default key, biggest AI budget) or 'standard' */
+    key_class?: 'owner' | 'standard'
+    /** v3.5: app scope (NULL = personal key) */
+    app_id?: string | null
+  }
+}

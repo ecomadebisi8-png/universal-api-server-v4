@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Universal API Server v4 — Test Console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="index.html">
+<div class="shell">
+
+  <section class="hero">
+    <h1>Universal API Server <span class="grad">v4</span></h1>
+    <p>Every endpoint, live, with inputs. Hono + TypeScript on Cloudflare Workers, D1-backed, JWT auth, API keys, owner-only admin. Pick a module below to start firing requests.</p>
+  </section>
+
+  <!-- Live server status -->
+  <div class="card">
+    <div class="card-title">🛰️ Live server status <span class="pill green" id="live-pill">checking…</span></div>
+    <div class="card-desc">Straight from the health endpoint — updates on every page load.</div>
+    <div class="grid three">
+      <div class="stat"><div class="k">Version</div><div class="v accent" id="h-version">—</div><div class="s" id="h-env">—</div></div>
+      <div class="stat"><div class="k">Server time</div><div class="v cyan" id="h-time" style="font-size:19px">—</div><div class="s" id="h-date">—</div></div>
+      <div class="stat"><div class="k">Uptime</div><div class="v green" id="h-uptime" style="font-size:19px">—</div><div class="s" id="h-db">—</div></div>
+    </div>
+    <div class="divider"></div>
+    <div class="row" style="align-items:center">
+      <div class="field" style="flex:2;margin:0">
+        <label>API base URL (switch to local dev: http://localhost:8799)</label>
+        <input class="input" id="base-url" placeholder="https://…">
+      </div>
+      <button class="btn primary" style="flex:none" onclick="saveBase()">Save base</button>
+    </div>
+  </div>
+
+  <!-- Module cards -->
+  <div class="grid two">
+    <a class="card" href="status.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">💓 Status</div>
+      <div class="card-desc">Health check, uptime, pretty timestamps, DB ping — watch the server tick in real time.</div>
+      <span class="pill">GET /</span>
+    </a>
+    <a class="card" href="auth.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">🔐 Auth</div>
+      <div class="card-desc">Register, login, refresh rotation, logout, change password, OTP, /me — full flows with token capture.</div>
+      <span class="pill green">9 endpoints</span>
+    </a>
+    <a class="card" href="api-keys.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">🗝️ API Keys</div>
+      <div class="card-desc">Create service keys (read / write / admin), list yours, revoke. Keys show once — we keep it that way.</div>
+      <span class="pill green">7 endpoints</span>
+    </a>
+    <a class="card" href="ai.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">🧠 AI <span class="pill green">streaming</span></div>
+      <div class="card-desc">Chat with per-key quotas, models, embeddings, persistent conversations + user memory, OpenAI-compatible call shapes.</div>
+      <span class="pill green">12 endpoints</span>
+    </a>
+    <a class="card" href="apps.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">📱 Apps</div>
+      <div class="card-desc">Create app namespaces, mint app-scoped keys, see app-scoped items and events. One account, many products.</div>
+      <span class="pill green">5 endpoints</span>
+    </a>
+    <a class="card" href="events.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">📡 Events</div>
+      <div class="card-desc">The real-time bus: live SSE stream per app, history, cursor sync. Everything the server did, as it happens.</div>
+      <span class="pill green">3 endpoints</span>
+    </a>
+    <a class="card" href="webhooks.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">🪝 Webhooks <span class="pill green">HMAC signed</span></div>
+      <div class="card-desc">Subscribe https URLs to your events, watch the outbox deliver (retries, backoff, dead letters), fire a signed test, verify signatures.</div>
+      <span class="pill green">8 endpoints</span>
+    </a>
+    <a class="card" href="profile.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">🪪 Profile</div>
+      <div class="card-desc">Your profile + B2 avatar storage with short-lived signed read URLs — the private bucket stays private.</div>
+      <span class="pill green">6 endpoints</span>
+    </a>
+    <a class="card" href="sandbox.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">🧪 Sandbox</div>
+      <div class="card-desc">Project Alpha & Beta protected sandboxes. JWT or API key, permission-enforced (read-only keys get 403).</div>
+      <span class="pill green">6 endpoints</span>
+    </a>
+    <a class="card" href="database.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">🗄️ Database</div>
+      <div class="card-desc">D1 items CRUD, table bootstrap, real 404s, validation. Auth required — same rules as the sandbox.</div>
+      <span class="pill green">5 endpoints</span>
+    </a>
+    <a class="card" href="admin.html" style="text-decoration:none;color:inherit">
+      <div class="card-title">👑 Admin <span class="pill red">owner-only</span></div>
+      <div class="card-desc">Stats, live request logs, user list, role management. 403 for everyone not in ADMIN_EMAILS.</div>
+      <span class="pill green">5 endpoints</span>
+    </a>
+    <a class="card" id="docs-card" href="#" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">
+      <div class="card-title">📄 API Docs <span class="pill green">Swagger</span></div>
+      <div class="card-desc">The full OpenAPI 3.1 spec (48 paths, security per endpoint) — browse and try every call in the browser. What the SDKs generate from.</div>
+      <span class="pill">GET /docs</span>
+    </a>
+  </div>
+
+  <!-- Quick start -->
+  <div class="card">
+    <div class="card-title">⚡ Quick start</div>
+    <div class="card-desc">New here? Do this:</div>
+    <ol class="small muted" style="padding-left:18px;display:grid;gap:6px">
+      <li>Open <a href="auth.html">Auth</a> and register an account — your access token is captured automatically into the session bar above.</li>
+      <li>Fire any protected endpoint — the token rides along automatically. Paste an API key under <a href="api-keys.html">API Keys</a> for service-to-service calls.</li>
+      <li>Register with <span class="mono">ecomadebisi8@gmail.com</span> or <span class="mono">adebisitemiloluwa8@gmail.com</span> to unlock the <a href="admin.html">Admin</a> panel.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <div class="card-title">🧭 Response legend</div>
+    <div class="row" style="gap:10px;flex-wrap:wrap">
+      <span class="status-pill status-2xx">2xx</span><span class="small muted">success</span>
+      <span class="status-pill status-4xx">4xx</span><span class="small muted">your fault (bad input / auth)</span>
+      <span class="status-pill status-5xx">5xx</span><span class="small muted">server fault</span>
+    </div>
+  </div>
+
+</div>
+<script src="assets/app.js"></script>
+<script>
+  document.getElementById('base-url').value = Store.base
+  // v3.8: docs card points at the live worker's /docs (Swagger UI)
+  document.getElementById('docs-card').href = Store.base.replace(/\/$/, '') + '/docs'
+  function saveBase() {
+    Store.base = document.getElementById('base-url').value
+    toast('ok', 'Base URL saved', Store.base)
+    loadHealth()
+  }
+  async function loadHealth() {
+    const r = await api('GET', '/')
+    const d = r.data || {}
+    const pill = document.getElementById('live-pill')
+    pill.textContent = r.status === 200 ? 'online' : 'offline'
+    pill.className = 'pill ' + (r.status === 200 ? 'green' : 'red')
+    document.getElementById('h-version').textContent = d.version || '—'
+    document.getElementById('h-env').textContent = d.environment || ''
+    document.getElementById('h-time').textContent = d.time || '—'
+    document.getElementById('h-date').textContent = `${d.date || ''} (${d.timezone || ''})`
+    document.getElementById('h-uptime').textContent = d.uptime || '—'
+    document.getElementById('h-db').textContent = `database: ${d.db || 'unknown'}`
+  }
+  loadHealth()
+</script>
+</body>
+</html>

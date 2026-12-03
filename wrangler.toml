@@ -1,0 +1,38 @@
+name = "universal-api-server-v4"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+ENVIRONMENT = "production"
+API_VERSION = "v1"
+# Owner-only admin panel access (comma-separated emails)
+ADMIN_EMAILS = "ecomadebisi8@gmail.com,adebisitemiloluwa8@gmail.com"
+# Pretty timestamps in health responses
+DISPLAY_TIMEZONE = "Africa/Lagos"
+# v3.3 real-time module (SSE /events, /sync/changes); set "false" to disable
+REALTIME_ENABLED = "true"
+# v3.6 AI memory module (persistent conversations + distilled user facts);
+# set "false" to disable (chat stays stateless)
+AI_MEMORY_ENABLED = "true"
+# v3.7 webhook outbox module; set "false" to disable subscriptions + cron delivery
+WEBHOOKS_ENABLED = "true"
+# JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
+# (never committed to wrangler.toml)
+
+[observability]
+enabled = true
+
+# v3.4: Workers AI binding (free tier: 10k neurons/day)
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "universal-api-db-v4"
+database_id = "7091410f-8518-4d6a-95c3-ce8dff2cd869"
+
+# Every minute: v3.7 webhook outbox (scan events → deliver, retry, dead-letter).
+# Daily at 04:00: prune old api_logs (30d) and stale rate-limit rows.
+[triggers]
+crons = ["* * * * *", "0 4 * * *"]

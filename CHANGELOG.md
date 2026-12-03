@@ -1,0 +1,376 @@
+# Changelog — Universal API Server
+
+All notable changes live here, newest first. Each released version is also pushed
+to its own GitHub repository named by version (`universal-api-server-v3`, `…-v3.1`, …).
+
+---
+
+## [4.0.0] — 2026-12-03
+
+The fork. `universal-api-server-v4` is a full copy of the v3 line at 3.9.0,
+moved onto a **fresh worker and a fresh database**. Same code, same behavior,
+new home. This release is the fork itself plus nothing else, per PLAN-v4.md.
+
+### The fork
+- **New worker**: `universal-api-server-v4` (v3 worker `universal-api-server-v3`
+  stays live and untouched so v4 can be proven before any cutover)
+- **New database**: `universal-api-db-v4` (id `7091410f-8518-4d6a-95c3-ce8dff2cd869`,
+  region WEUR). Schema self-creates on first request; no migration needed.
+- **Fresh JWT_SECRET**; B2 keys and all `[vars]` carried over unchanged
+- **Version**: 4.0.0 in `src/version.ts` + `package.json`; test-ui titles and
+  README headers rebranded to v4
+
+### Intentionally unchanged
+- **No data migration**: users, keys, apps, items, conversations, memories,
+  webhooks and events all start empty on the new DB (by design, see PLAN-v4.md
+  B3). A v4.2 export/import path is the plan if history ever needs to move.
+- **No behavior changes**: every route, limiter, cron and module flag is exactly
+  as shipped in v3.9.0. The v4 diff vs v3 starts at zero.
+- v3 sunset: the v3 worker keeps serving until v4.x is proven in real use
+  (target after v4.3), noted here per PLAN-v4.md B4.
+
+### Next
+v4.1+ identity work (password reset, email verification, sessions, token
+version, role-system fix) per PLAN-v4.md PART C. Test file for this line:
+`tests/test-v4.mjs`.
+
+---
+
+## [3.9.0] — 2026-12-03
+
+"Usable from anywhere" — the spec now tells the truth and both SDKs are live.
+This is the last v3 release; the v4 fork plan is in `PLAN-v4.md`.
+
+### OpenAPI 3.1 spec repair (`src/lib/openapi.ts`)
+- **`/api/v1/ai/chat` request body fixed** to match `src/routes/ai.ts`: it
+  required `messages: [{role, content}]` (s role in system/user/assistant)
+  with `model?, max_tokens?, temperature?, stream?, finetune?,
+  conversation_id?` — the spec claimed a single `message: string`.
+- **`/api/v1/ai/chat` 200 description fixed**: `stream:false` returns
+  `{status, model, finetune, response, usage, conversation_id}` — the spec
+  promised `{reply, conversation_id}`. 400 response added.
+- **`/api/v1/ai/embed` fixed**: server takes `texts: string[]` (1–100
+  non-empty strings, 400 enforced), the spec claimed `text: string`.
+- **operationId added to all 61 operations** (live spec now 61/61; verified
+  against `/openapi.json` after deploy) — generated SDK method names work.
+
+### SDKs (Pilots, run outside the server repo)
+- **JS** — `~/uas-kestrel-12e461` (TypeScript, zero runtime deps, native
+  fetch + Web Crypto). Surface: auth, keys, items, ai (chat/embed/
+  conversations/memory), apps, webhooks + HMAC verify helper.
+  10/10 live smoke: login adoption, `/me`, public models, keys, items CRUD,
+  typed 404, real AI chat, webhook round trip, cleanup.
+- **Python** — `~/uas-python` (**stdlib only**, no httpx — zero deps keeps
+  it install-anywhere; same surface plus `uas.inbox()`). 10/10 live smoke,
+  same steps. Found and fixed a real-world Cloudflare WAF block on the
+  default `Python-urllib/3.x` UA (403 "blocked based on your browser's
+  signature") — the SDK now ships an identifying User-Agent.
+- **Smoke wired into the suite**: `tests/test-v3.7.mjs` now spawns both SDK
+  smokes → **60/60 live** (58 server checks + 2 SDK checks).
+- **Examples** — `examples/node-usage.mjs` + `examples/python-usage.py`:
+  login → me → item → AI chat → cleanup, end to end.
+
+### Notes
+- Deploy `3.9.0` self-verifies the spec after boot (suite checks
+  `openapi.json` directly).
+- No behavior changes to any route; this release is additive-only, as
+  `PLAN-v4.md` requires to keep the v4 fork diff clean.
+
+---
+
+## [3.8.1] — 2026-12-02
+
+"The server receives its own webhooks" — the built-in test inbox. Point any
+subscription at `/api/v1/webhooks/inbox` and real signed deliveries land where
+you can see them: **verified=YES** with the actual HMAC. No external service,
+no ngrok, no deploy of a receiver.
+
+### Built-in test inbox (`src/lib/webhook-inbox.ts`, `src/routes/webhooks.ts`)
+- `POST /api/v1/webhooks/inbox` — the receiver. Reads the raw body, verifies
+  `X-UAS-Signature` against the **stored subscription secret** (real HMAC,
+  5-min anti-replay), stores the row in `webhook_inbox`. Always answers 200 —
+  rejecting would only feed the retry machinery; the row records the verdict.
+- `GET /api/v1/webhooks/inbox` (JWT, ownership-scoped through the webhook join)
+  + `DELETE /api/v1/webhooks/inbox` — watch and clear.
+- **Delivery engine special-case:** Cloudflare serves a **404 when a worker
+  fetches its own `*.workers.dev` hostname** (outbound fetch to other hosts
+  works fine — verified with a canary). So inbox targets are delivered
+  **in-process**: the payload is still HMAC-signed with the real secret and
+  verified back — identical cryptography, just no network hop. External URLs
+  still go over real HTTP, unchanged.
+- Route-order gotcha fixed: `GET /:id` was shadowing `GET /inbox` — the
+  literal `/inbox` handlers are now registered BEFORE the `/:id` routes
+  (comment in `src/routes/webhooks.ts`).
+- Live-verified: webhook → inbox at `signed test → 200` with
+  `verified=YES`, live signature `t=…,v1=…` shown; `item.created` lands via
+  the cron tick.
+- UI: new inbox card on `webhooks.html` — one-click "Create webhook → inbox",
+  auto-refresh, verified badges (✔ HMAC valid / ✘ reason), click-to-copy
+  signatures, and the decoded payload.
+
+### Notes
+- **58/58 live tests** (`tests/test-v3.7.mjs` — all suites live in this one
+  file per Temiloluwa's rule) still pass; version gate widened to 3.7+.
+
+---
+
+## [3.8.0] — 2026-12-01
+
+"Docs first" — the OpenAPI layer Temiloluwa chose next, and the foundation the
+JS/Python SDKs generate from. Additive-only: not a single existing route moved.
+
+### OpenAPI 3.1 + Swagger UI (`src/lib/openapi.ts`, `GET /openapi.json`, `GET /docs`)
+- Full spec covering all 10 modules, 48 paths: auth (register/login/refresh/
+  logout/OTP/change-password), api-keys (list/create/rotate/default), apps
+  (CRUD + app-scoped keys), database items, AI (chat/embed/models/quota,
+  conversations, memory, OpenAI-compat `/v1/chat/completions` + `/v1/models`),
+  events (SSE stream, history, sync/changes), webhooks (register/list/inspect/
+  deliveries/test/pause/delete), profile + B2 avatars, admin (stats/users/roles/
+  logs).
+- Per-endpoint security declared: which endpoints are public, which need the
+  JWT bearer, which accept `X-API-Key`; request bodies and error responses
+  modelled; `Register`/`AuthResult` shared schemas.
+- `GET /docs` serves Swagger UI from the CDN pointed at `/openapi.json` —
+  browse + try every endpoint in the browser. Public, like `/ai/models`.
+- Mounted before the events catch-all (v3.4 mount-order rule — comment in
+  `src/index.ts`). tsc + dry-run clean. Live-verified: `/openapi.json` 200
+  with 48 paths; `/docs` serves the Swagger shell.
+
+---
+
+## [3.7.0] — 2026-11-30
+
+Milestone "the server calls back" — webhooks. Subscribe any https URL to your
+account's events; the server signs each payload (HMAC-SHA256), delivers from an
+outbox with retries and exponential backoff, and dead-letters hard failures
+where you can see them. Built on the v3.3 real-time event bus. Temiloluwa chose
+webhooks first; the Brevo OTP part of the old v3.6 list is deferred.
+
+### Webhooks (`src/routes/webhooks.ts`, `src/lib/webhooks.ts`, `webhooks` + `webhook_deliveries` tables)
+- **`POST /api/v1/webhooks`** — register `{url, events[], description?}` → the subscription + a `whsec_…` secret shown ONCE (rotate = delete + re-register). https-only (plain http would leak the payload).
+- **`GET /api/v1/webhooks`** — list mine, secret masked. **`GET /api/v1/webhooks/events`** — the subscribable event catalog (public info).
+- **`GET /api/v1/webhooks/:id`** — detail + recent deliveries. **`GET /api/v1/webhooks/:id/deliveries`** — full outbox history (status, attempts, response code, error, next retry).
+- **`PATCH /api/v1/webhooks/:id`** — update url / events / active (pause + resume). **`DELETE /api/v1/webhooks/:id`** — delete; pending deliveries cancelled, delivered history kept.
+- **`POST /api/v1/webhooks/:id/test`** — synchronous signed test POST, returns the HTTP result (verify a receiver before wiring real subscriptions).
+- Ownership-scoped everywhere (404 for other people's webhooks); JWT-only, scoped per sub-path so the events catch-all and the AI module's public routes stay intact.
+
+### Delivery engine (outbox)
+- **SCAN (cron, every minute):** new events since a watermark → one delivery row per subscribed webhook. The watermark initializes to the current log tip on first run, so historical events are never replayed into new webhooks. Advances only after a full batch is enqueued — no event is skipped.
+- **DELIVER (same tick):** due pending rows (batch of 10) are POSTed with `X-UAS-Signature`, `X-UAS-Event`, `X-UAS-Delivery` headers, 10s timeout. 2xx delivered; 4xx (except 408/429) terminal retry-wise; network errors and 5xx retried with exponential backoff 2m → 4m → … capped at 1h, 8 attempts, then `dead` (visible, never silently dropped).
+- **Signing:** `X-UAS-Signature: t=<unix>,v1=<hex HMAC-SHA256("<t>.<raw body>")>`. Receivers recompute (sample Node verifier ships on the UI page) and reject timestamps older than 5 minutes (anti-replay). **The test suite recomputes the HMAC locally from the stored body and verifies the real live signature.**
+- Events added to the catalog: `ai.conversation.created/deleted`, `ai.message.created`, `ai.memory.added`, `webhook.created/deleted` (v3.5/3.6 events).
+- Kill switch `WEBHOOKS_ENABLED=false` → subscription endpoints 503 and the cron stops scanning/delivering.
+
+### Notes
+- Cron list is now `["* * * * *", "0 4 * * *"]` (minute outbox + daily prune — still within the free plan's 3 triggers).
+- Cloudflare crons are best-effort: a delivery may land on the tick after its event. The suite polls accordingly.
+- **34/34 live tests passing** (`tests/test-v3.7.mjs`, results in `tests/v3.7-results.txt`): validation, secret-once + masked listing, ownership isolation, live outbox round-trip, real HMAC verification, pause/delete, plus the v3.4 mount-order regressions (public `/ai` + `/ai/models` still public).
+- New test UI page `webhooks.html`: register with secret reveal, catalog, per-webhook outbox with status/attempts/error, signed test, pause/resume/delete.
+
+---
+
+## [3.6.0] — 2026-11-30
+
+Milestone "the AI remembers" — persistent conversation history + distilled user memory. Every chat is saved in D1, syncs across devices, and the server carries durable facts about each user into every chat's context. Temiloluwa's chosen feature: the AI must never forget anything about the user.
+
+### Persistent conversations (`src/routes/ai-conversations.ts`, `ai_conversations` + `ai_messages` tables)
+- **`POST /api/v1/ai/conversations`** — create a chat (`title`, optional `app_id` — apps come from v3.5, ownership-checked).
+- **`GET /api/v1/ai/conversations`** — list my chats with `message_count` + last-message preview, newest activity first.
+- **`GET /api/v1/ai/conversations/:id`** and **`GET /api/v1/ai/conversations/:id/messages`** — detail + message history (ownership-scoped).
+- **`PATCH /api/v1/ai/conversations/:id`** — rename. **`DELETE /api/v1/ai/conversations/:id`** — delete (messages cascade).
+- **`POST /api/v1/ai/chat` gains `conversation_id`** — the server replays the last 20 turns as context, persists the new user message + assistant reply, updates the conversation, and returns `conversation_id` in the response. Without it, chat stays exactly as stateless as v3.4/v3.5 (fully backwards compatible).
+- **Streaming chats persist too** — the SSE stream is piped through a transform that passes bytes through untouched while decoding frames; on close the reply is saved. A stream failure never breaks persistence or vice versa.
+- Events on the v3.3 bus: `ai.conversation.created/deleted`, `ai.message.created` — any device on the account's SSE stream sees new messages live.
+
+### User memory (`ai_memories` table, `src/lib/ai-memory.ts`)
+- **`POST /api/v1/ai/memory`** / **`GET /api/v1/ai/memory`** / **`DELETE /api/v1/ai/memory/:id`** — add, list and forget facts about the caller. Facts are ≤500 chars, exact-duplicate-proof, capped at 200 per user.
+- Every fact is injected into EVERY chat (new conversation or not) as a system prompt — verified live: a stored "supports Chelsea FC" fact made the model answer correctly in a later chat.
+- **Auto-distillation**: every 4th user turn in a conversation, a background extraction call (small Granite micro model, temperature 0) pulls durable facts — name, location, preferences, goals, projects — and stores them flagged `auto`. The user can see and delete auto facts like any other. Extraction failures are swallowed: memory must never break a chat.
+- The extractor is a separate cheap model, so auto-memory does not run the chat model's quota per-word budget (see Notes).
+
+### Fixes & compat
+- **`extractText` handles the OpenAI-style response shape** (`choices[0].message.content`) in addition to `{response}` — some catalog models (Granite) reply OpenAI-style; this also makes those models usable as the main chat model, not just extractors.
+- Module auth is scoped per sub-path on the new module (`/conversations/*`, `/memory/*`) so the AI module's public `/ai` + `/ai/models` routes stay public — the same catch-all lesson from v3.4.
+- Kill switch `AI_MEMORY_ENABLED=false` → conversations + memory endpoints 503 and chat rejects `conversation_id` (stateless mode).
+- New test UI on the AI page: chats sidebar (create/select/refresh), a rendered chat thread (server history + live streaming bubble), and a memory manager (view facts, see auto-distilled ones, add, forget).
+
+### Notes
+- Per-chat write cost: ~3 D1 writes per turn (user + assistant message + conversation touch). This is the feature's necessary cost; single-write paths elsewhere (v3.3 hotfixes) are untouched.
+- **49/49 live tests passing** (`tests/test-v3.6.mjs`, results in `tests/v3.6-results.txt`), including cross-device sync via a second login, ownership isolation between two accounts, and the auto-extraction round-trip.
+
+---
+
+## [3.5.0] — 2026-11-30
+
+Milestone "the universal server" — multi-app namespacing: one account fronts many apps, with app-scoped API keys, app-scoped items, and app-tagged events. Test UI gains an Apps console and the API Keys page gets a dedicated default-key card.
+
+### Apps (new module `src/routes/apps.ts`, `src/lib/db.ts` helpers)
+- **`apps` table** — apps are owned by a user; slug derived from the name (unique per owner, collisions get `-2`, `-3` …), so `SmartClip Vault` → `smartclip-vault`.
+- **`GET /api/v1/apps`** — list my apps. **`POST /api/v1/apps`** — create (`name` 1–100 chars, optional `description` ≤500).
+- **`GET /api/v1/apps/:id`** — detail with key/item counters (ownership-scoped).
+- **`DELETE /api/v1/apps/:id`** — delete; the app's keys are un-scoped to personal and keep working (a delete never breaks a live key silently), event history is kept.
+- **`POST /api/v1/apps/:id/keys`** — mint an app-scoped key (standard class, same validation as user keys). Plaintext shown once.
+- All app routes are JWT-only and emit `app.created` / `app.deleted` / `api_key.created` on the v3.3 event bus with the `app_id` tag.
+
+### App scoping (additive to existing modules)
+- **API keys** — `api_keys.app_id` column; `POST /api/v1/auth/api-keys` accepts an optional `app_id` (ownership-checked, 404 on a foreign app); key listing returns `app_id` + `app_name` (LEFT JOIN).
+- **Items** — `items.app_id` column; `POST /api/v1/db/items` accepts `{ name, app_id? }`; `GET /api/v1/db/items?app_id=` filters. **An app-scoped API key can only read and create items inside its app** — the middleware forces the scope (403 on a cross-app write attempt), it is not just a filter.
+- **Events** — `publishEvent` gains an optional `appId` parameter (backwards compatible); `events.app_id` column; new event types `app.created`, `app.deleted`.
+- **Auth middleware** — the `apiKey` context carries `app_id`, so scope enforcement works for key-authenticated requests.
+
+### Test UI
+- **New `apps.html` console** — create apps, browse them as cards, mint app-scoped keys, create/list app items, delete apps (with the keys-survive warning).
+- **`api-keys.html` upgraded** — a dedicated **default-key card** at the top: reveal/copy the owner-class key captured at login, rotate it, or jump to the AI playground; key cards now show class (OWNER/standard) and app scope; key creation has an app-scope dropdown fed from your apps; revoke refreshes the list.
+- **Shared engine** — the login/register/verify-otp response's `default_api_key` is now captured into `Store` (auto-activated as the X-API-Key on first visit), nav gains the Apps page, version labels say v3.5.
+
+### Notes
+- Frozen modules were touched additively only: new columns, new routes, new parameters — no verified route was rewritten.
+- `npx tsc --noEmit` clean; version constant → 3.5.0 (package.json in sync).
+
+---
+
+## [3.4.0] — 2026-11-30
+
+Milestone "the server gets a brain" — Cloudflare Workers AI gateway with per-key quotas, owner-class default API keys (minted at signup, reloaded at every login), and an OpenAI-compatible endpoint. **21/21 live tests passing.**
+
+### AI gateway (`src/lib/ai.ts`, `src/routes/ai.ts`)
+- **`POST /api/v1/ai/chat`** — messages in, completion out; `model`, `max_tokens`, `temperature`, `finetune`, `stream` options. Streaming passes the Workers AI SSE stream straight through.
+- **`POST /api/v1/ai/embed`** — batch embeddings (1–100 texts) for search/recommendations.
+- **`GET /api/v1/ai/models`** — public catalog: 3 chat + 2 embed models, our LoRA fine-tune first.
+- **`GET /api/v1/ai/quota`** — per-key daily usage.
+- **`POST /v1/chat/completions`** — OpenAI-compatible: any OpenAI SDK points `base_url` at us; unknown model names map to the default fine-tune.
+- Default chat model is our own LoRA adapter `uas-default` (mistral-7b base); raw chat template via `raw: true`.
+- AI usage emits `ai.request` / `ai.quota_exceeded` events on the v3.3 event bus.
+
+### Default API keys (`src/lib/default-key.ts`, `src/lib/key-store.ts`)
+- Every account gets **one owner-class key at signup** (`sk_live_…`), permissions `read/write/admin`, largest daily AI budget.
+- **Reloaded on every login** (password + OTP): plaintext is AES-GCM encrypted at rest (HKDF from `JWT_SECRET`), decrypted per request — a DB dump alone can't expose it.
+- User-created keys are `standard` class: smaller budget, and **cannot revoke the default key** (403 — rotate only). `POST /api/v1/auth/api-keys/default/rotate` re-issues.
+
+### Quotas (`src/lib/ai-quota.ts`)
+- D1 `ai_usage` table, per-key daily token budgets: owner keys get the biggest budget, standard keys a smaller one. Exceeded → 429 + `Retry-After`.
+- Streaming is metered with a floor estimate so quota can't be bypassed by streaming.
+
+### Fixes
+- **Mount-order 401 on the public catalog** — the events app mounts at `/api/v1` with auth on `*`, so mounting it before `/api/v1/ai` 401'd unauthenticated requests to `/ai/models`. Specific prefixes now mount before the catch-all.
+- Bad `messages` bodies (non-array) return 400 instead of 500.
+
+### Test UI
+- New `test-ui/ai.html` playground: chat (plain + streaming), embeddings, quota card, default-key load/rotate — synced to the canonical Pages URL.
+
+### Tests
+- `tests/test-v3.4.mjs` — **21/21 passing against production** (`tests/v3.4-results.txt`): default-key lifecycle, owner-class enforcement, rotate semantics, AI chat/embed/quota via both auth methods, 400/401 paths, OpenAI-compat shape, db regression.
+
+---
+
+## [3.3.0] — 2026-11-26
+
+Milestone "real-time core" — **push once, appears everywhere**: append-only event bus in D1, live SSE stream, JSON poll, offline sync, plus login-500 hotfixes.
+
+### Real-time (new module `src/routes/events.ts` + `src/lib/events.ts`)
+- **Event bus** — append-only D1 `events` table (`seq` AUTOINCREMENT as the client cursor). `publishEvent` never throws (logs a warning) so it is safe to call after any mutation. Events are pruned at 14 days by the daily cron.
+- **`GET /api/v1/events`** — Server-Sent Events stream: 2s D1 poll (the correctness mechanism) + in-isolate wake for instant delivery, heartbeat every 15s, `Last-Event-ID` / `?since=` resume. Cursor starts at `MAX(seq)` — only newer events.
+- **`GET /api/v1/events/history?since=&limit=`** — JSON poll fallback for clients that cannot hold a stream.
+- **`GET /api/v1/sync/changes?since=N`** — offline-first delta pull for mobile.
+- **Event publishers** on all main mutations: `user.registered`, `user.login`, `user.password_changed`, `api_key.created`, `api_key.revoked`, `item.created`, `item.deleted`, `profile.avatar_updated`, `profile.avatar_removed`.
+- **Visibility rule:** `user_id = NULL` → global event (every subscriber); otherwise only that user and API keys owned by that user.
+- **API-key ownership** — the key record now carries `user_id` (`c.set('apiKey', …)`), so key-authenticated streams see their owner's events.
+- **Kill switch** — `REALTIME_ENABLED` wrangler var: `"false"` returns 503 on all realtime endpoints; verified locally (see `tests/v3.3-results.txt`).
+
+### Hotfixes
+- **Login-500 fix** — rate limiter is now memory-first: D1 confirm only past 25/window (global cap still 100/min). Normal traffic does ~0–2 D1 writes/request instead of 2–5.
+- **Sampled logging** — `api_logs`: 100% of 4xx/5xx and security paths, 20% of 2xx. Same audit signal, a fraction of the writes.
+
+### Tests
+- `tests/test-v3.3.mjs` — **60/60 passing against production**: health/register/login/me/change-password/keys/items/profile regression, events (history contains `api_key.created` + `item.created`, cursor advances, `since=cursor` → `[]`), SSE receives `item.created` within 4s (Bearer **and** API key), no-auth/invalid-key → 401, kill switch 503s. Results in `tests/v3.3-results.txt`.
+
+### Notes
+- Isolates share no memory: the in-isolate subscriber map is a latency optimization only — the D1 poll remains the source of truth.
+- No schema migration needed for existing databases beyond the new `events` table (created automatically).
+
+---
+
+## [3.2.0] — 2026-11-20
+
+Milestone "identity" — per-user profile pictures on Backblaze B2 (private bucket) + test-UI polish.
+
+### Profile pictures
+- `src/lib/b2.ts` presigns B2 URLs (aws4fetch): 5 MB max, jpg/png/webp/gif/avif.
+- Routes at `/api/v1/profile`: `/me`, `/avatar/upload-url`, `/avatar` (attach), `DELETE /avatar`, `/avatar/display-url` (short-lived signed read URLs, 5 min, auto-refresh in the UI).
+- Flow: browser → server for a signed URL → browser → B2 direct PUT → browser → server attach. Raw stored object URLs 403 by design (bucket is private).
+- Requires worker secrets `B2_KEY_ID`, `B2_APP_KEY`, `B2_BUCKET`, `B2_ENDPOINT`, `B2_REGION`; endpoints return 503 "Storage not configured" until set.
+- One-call upload (`POST /avatar/upload`) later added so bytes ride through the Worker — B2's bucket CORS only grants GET, so the presigned browser PUT path was unreliable from the Pages UI.
+
+### Test UI
+- 8 pages now (index, status, auth, api-keys, sandbox, database, admin, profile); all list displays render as record cards; favicon on every page; token bar shows the avatar (initials fallback).
+
+---
+
+## [3.1.0] — 2026-11-20
+
+Milestone "hardening + admin" — security fixes, big performance win, owner-only admin panel, rich health endpoint.
+
+### Security
+- **OTP codes are now hashed at rest** (salted SHA-256 per email) instead of stored in plaintext.
+- **OTP codes are never echoed in production** — the dev-only `otp_code` response field is gated behind `ENVIRONMENT !== 'production'` or an explicit `DEV_OTP_ECHO` opt-in. (Previously anyone could request a code for any email and receive it in the response — a full account-takeover vector.)
+- **OTP brute-force guard** — codes die after 5 failed verify attempts.
+- **Production-safe error handler** — internal error messages (SQL, stack text) no longer leak in responses; full detail stays in worker logs.
+- **Input validation everywhere** — email format + min-8-char password on register, permission allow-lists (`read|write|admin`) and expiry bounds on API-key creation, non-empty ≤200-char names on items.
+- **`/api/v1/db/items` now requires auth** (JWT or API key) — D1 writes were previously open to the public.
+- Security headers on every response: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`.
+- `.dev.vars` added to `.gitignore`; local dev secrets can no longer be committed.
+
+### Performance
+- **Table bootstrap runs once per isolate instead of on every request.** Every request previously executed ~13 `CREATE TABLE IF NOT EXISTS` + index statements against D1 before serving; now memoized per isolate with a self-healing retry on failure. Large latency and D1-billing win.
+
+### Admin (owner-only)
+- New module `src/routes/admin.ts` mounted at `/api/v1/admin`, guarded by `ADMIN_EMAILS` (currently `ecomadebisi8@gmail.com, adebisitemiloluwa8@gmail.com` — see wrangler.toml).
+  - `GET /api/v1/admin/me` — admin identity.
+  - `GET /api/v1/admin/stats` — users, keys, live sessions, 24h requests, items, pending OTPs, throttled IPs, version.
+  - `GET /api/v1/admin/logs?limit=N` — recent request log (capped at 500).
+  - `GET /api/v1/admin/users` — user list.
+  - `POST /api/v1/admin/users/:id/role` — promote/demote (`admin`|`user`).
+  - Non-owner tokens get **403**; no token gets **401**.
+
+### Health
+- `GET /` now returns version, environment, ISO timestamp, **pretty local date/time** (e.g. "Friday, 20 November 2026", "05:30:43 am", `Africa/Lagos`), **uptime** (e.g. `2h 14m 31s` + raw seconds), and a **D1 ping** (`db: connected|unreachable`).
+
+### API behavior
+- `DELETE /api/v1/db/items/:id` returns a real **404** when nothing was deleted.
+- `POST /api/v1/auth/change-password` rejects reusing the old password (400).
+- Daily cron also prunes dead OTP rows older than 1 day.
+- Dead `apiKeyAuth` middleware removed; `authOrApiKey` is the single auth path.
+
+### Ops & tooling
+- `wrangler.toml`: compatibility date → 2026-01-01, observability logging enabled, `ADMIN_EMAILS` + `DISPLAY_TIMEZONE` vars.
+- Version constant lives in `src/version.ts` (single source of truth).
+- Test suite (`test-v3-live.js`) extended to 49 checks: validation paths, auth-gated items, admin 401/403, security headers, OTP no-leak, real 404s.
+
+### Test results
+- **49/49 passing** against production (`universal-api-server-v3.ecomadebisi8-94e.workers.dev`).
+- OTP happy path + admin happy path additionally verified on a local dev server.
+
+### Test UI (new)
+- `test-ui/` folder: `index`, `status`, `auth`, `api-keys`, `sandbox`, `database`, `admin` pages + shared `assets/style.css` + `assets/app.js`.
+- Dark glass theme, Chelsea-blue accents, Space Grotesk/Inter/JetBrains Mono, token session bar, live-ticking uptime, syntax-highlighted JSON console, toasts, copy/sign-out actions.
+- Note: serve over http (GitHub Pages) for the session token to persist across pages; `file://` origins drop localStorage.
+
+### Migration notes (existing D1 database)
+- `ALTER TABLE otp_codes ADD COLUMN code_hash` + `attempts` — applied automatically, idempotent.
+- `ALTER TABLE otp_codes DROP COLUMN code` — the legacy plaintext column is dropped (it is NOT NULL with no default and breaks inserts when rows carry only the hash).
+- Existing users, refresh tokens, and API keys are untouched.
+
+---
+
+## [3.0.0] — 2025-11 (v3 baseline)
+
+Modular refactor of the monolith (`index.ts` split into `lib/`, `middleware/`, `routes/`):
+real API-key listing with ownership-scoped revoke, D1-backed global rate limiting,
+edge-cache bypass (`no-store`), malformed-body 400s, change-password + logout-all,
+API-key permission enforcement (403), daily cron housekeeping.
+
+## [2.x] — v1/v2 lineage
+
+Single-file Hono worker: register/login/me, JWT access+refresh rotation,
+PBKDF2 password hashing, OTP endpoints, API keys, project-alpha/beta sandboxes,
+D1 items CRUD, rate limiting, `test-ui.html` served via GitHub Pages.

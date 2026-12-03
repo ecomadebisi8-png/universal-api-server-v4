@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Apps — Universal API Server v4</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="apps.html">
+<div class="shell">
+
+  <section class="hero">
+    <h1>Multi-app <span class="grad">namespacing</span></h1>
+    <p>One account, many apps. An app is a namespace that scopes API keys, items and events — so one server can front every project you build. v3.5's "universal" step.</p>
+  </section>
+
+  <div class="card">
+    <div class="card-title">🚀 Create an app</div>
+    <div class="card-desc">POST /api/v1/apps — the slug is derived from the name (unique per owner, collisions get -2, -3 …).</div>
+    <div class="field"><label>Name</label><input class="input" id="app-name" placeholder="SmartClip Vault"></div>
+    <div class="field"><label>Description (optional)</label><input class="input" id="app-desc" placeholder="my clipboard sync app"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn primary" onclick="createApp()">Create app</button>
+      <button class="btn ghost" onclick="listApps()">Refresh list</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">📦 Your apps</div>
+    <div class="card-desc">GET /api/v1/apps — pick one to see its detail, mint app-scoped keys, and scope items to it.</div>
+    <div class="record-grid" id="apps-grid"><div class="console-empty">// create an app or hit refresh</div></div>
+  </div>
+
+  <div class="card" id="detail-card" style="display:none">
+    <div class="card-title">🔍 App detail — <span class="mono" id="detail-name"></span></div>
+    <div class="card-desc" id="detail-meta"></div>
+    <div class="grid two">
+      <div>
+        <div class="field-label">Mint an app-scoped key <span class="small muted">(standard class — cannot revoke the default)</span></div>
+        <div class="field"><label>Key name</label><input class="input" id="ak-name" placeholder="smartclip-backend"></div>
+        <div class="field"><label>Permissions</label><input class="input" id="ak-perms" value="read,write"></div>
+        <div class="row"><button class="btn primary" onclick="mintAppKey()">Mint key</button></div>
+        <div class="mono" id="ak-out" style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--card);word-break:break-all;font-size:13px;color:var(--muted)">// the new key appears here once</div>
+      </div>
+      <div>
+        <div class="field-label">Create an item in this app</div>
+        <div class="field"><label>Item name</label><input class="input" id="ai-name" placeholder="welcome-note"></div>
+        <div class="row"><button class="btn" onclick="createAppItem()">Create item</button>
+        <button class="btn ghost" onclick="loadAppItems()">List items</button></div>
+        <div class="record-grid" id="app-items-grid" style="margin-top:10px"><div class="console-empty">// app items appear here</div></div>
+      </div>
+    </div>
+    <div class="divider"></div>
+    <div class="row">
+      <button class="btn ghost" onclick="useAppKeyAsActive()">Use last app key as active</button>
+      <button class="btn danger" onclick="deleteApp()">Delete this app</button>
+    </div>
+    <div class="hint">Deleting an app un-scopes its keys (they survive as personal keys) — a delete never breaks a live key. Event history is kept.</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">🗺️ Endpoint map</div>
+    <div class="endpoint-terms">
+      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/apps</span><span class="grow"></span><span class="pill">list my apps</span></div>
+      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/apps</span><span class="grow"></span><span class="pill green">create</span></div>
+      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/apps/:id</span><span class="grow"></span><span class="pill">detail + counters</span></div>
+      <div class="endpoint"><span class="chip delete">DEL</span><span class="path">/api/v1/apps/:id</span><span class="grow"></span><span class="pill red">delete (keys survive)</span></div>
+      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/apps/:id/keys</span><span class="grow"></span><span class="pill green">app-scoped key</span></div>
+      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/db/items?app_id=</span><span class="grow"></span><span class="pill">app items</span></div>
+      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/db/items</span><span class="grow"></span><span class="pill green">{ name, app_id }</span></div>
+      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/events/history</span><span class="grow"></span><span class="pill">app.created / api_key.created …</span></div>
+    </div>
+    <div class="hint">App-scoped API keys can ONLY read/write items inside their app — the scope is enforced server-side, not just a filter.</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">📡 Response console</div>
+    <div class="console">
+      <div class="console-head"><span>live</span><span style="flex:1"></span>
+        <button class="btn small ghost" onclick="clearConsole()">clear</button>
+      </div>
+      <div class="console-body" id="console"><div class="console-empty">// responses appear here</div></div>
+    </div>
+  </div>
+
+</div>
+<style>
+  .field{display:block;margin:12px 0 4px;font-size:12px;color:var(--muted)}
+  .field .input{margin-top:4px}
+  .field-label{font-size:12px;color:var(--muted);margin:8px 0 4px;display:block}
+</style>
+<script src="assets/app.js"></script>
+<script>
+  function clearConsole() { document.getElementById('console').innerHTML = '<div class="console-empty">// responses appear here</div>' }
+  const g = (id) => document.getElementById(id).value.trim()
+  let selectedApp = null
+  let lastAppKey = ''
+
+  async function createApp() {
+    if (!Store.token) return toast('err', 'No session', 'Login on the Auth page first')
+    const name = g('app-name')
+    if (!name) return toast('err', 'Name required', 'Apps need a name')
+    const r = await api('POST', '/api/v1/apps', { name, description: g('app-desc') })
+    consoleLog('console', 'POST', '/api/v1/apps', r)
+    if (r.status === 201) {
+      document.getElementById('app-name').value = ''
+      document.getElementById('app-desc').value = ''
+      toast('ok', 'App created', `${r.data.app.name} · slug ${r.data.app.slug}`)
+      listApps()
+    }
+  }
+
+  async function listApps() {
+    if (!Store.token) return toast('err', 'No session', 'Login on the Auth page first')
+    const r = await api('GET', '/api/v1/apps')
+    consoleLog('console', 'GET', '/api/v1/apps', r)
+    const apps = r.data?.apps || []
+    renderCards('apps-grid', apps, [
+      { label: 'name', get: (a) => a.name },
+      { label: 'slug', get: (a) => a.slug, mono: true, copy: true },
+      { label: 'created', get: (a) => fmtA(a.created_at) },
+      { label: 'id (copy)', get: (a) => a.id, mono: true, copy: true },
+    ])
+    // click a card to select it
+    document.getElementById('apps-grid').querySelectorAll('.record').forEach((card, i) => {
+      card.style.cursor = 'pointer'
+      card.onclick = () => selectApp(apps[i])
+    })
+    if (!apps.length) hideDetail()
+  }
+  /** Short, readable timestamp: 20 Nov 2026, 07:22 */
+  function fmtA(ts) {
+    if (!ts) return 'never'
+    const d = new Date(ts)
+    if (isNaN(d)) return String(ts)
+    const day = String(d.getDate()).padStart(2, '0')
+    const mon = d.toLocaleString('en', { month: 'short' })
+    const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    return `${day} ${mon} ${d.getFullYear()}, ${time}`
+  }
+
+  async function selectApp(app) {
+    if (!app) return
+    selectedApp = app
+    const r = await api('GET', '/api/v1/apps/' + app.id)
+    consoleLog('console', 'GET', '/api/v1/apps/' + app.id, r)
+    const a = r.data?.app || app
+    document.getElementById('detail-card').style.display = ''
+    document.getElementById('detail-name').textContent = a.name
+    document.getElementById('detail-meta').textContent =
+      `slug ${a.slug} · created ${fmtA(a.created_at)} · ${a.key_count ?? 0} keys · ${a.item_count ?? 0} items`
+    document.getElementById('ak-out').textContent = '// the new key appears here once'
+    document.getElementById('ak-out').style.color = 'var(--muted)'
+    loadAppItems()
+  }
+  function hideDetail() {
+    selectedApp = null
+    document.getElementById('detail-card').style.display = 'none'
+  }
+
+  async function mintAppKey() {
+    if (!selectedApp) return toast('err', 'No app selected', 'Pick an app from the list first')
+    const name = g('ak-name')
+    const perms = g('ak-perms').split(',').map(s => s.trim()).filter(Boolean)
+    const r = await api('POST', `/api/v1/apps/${selectedApp.id}/keys`, { name, permissions: perms })
+    consoleLog('console', 'POST', `/api/v1/apps/${selectedApp.id}/keys`, r)
+    if (r.status === 201 && r.data?.key) {
+      lastAppKey = r.data.key
+      const out = document.getElementById('ak-out')
+      out.textContent = r.data.key // untrusted server output → textContent, never innerHTML
+      out.style.color = 'var(--cyan)'
+      toast('ok', 'App key minted', 'Plaintext shown once — save it now')
+    }
+  }
+  function useAppKeyAsActive() {
+    if (!lastAppKey) return toast('err', 'No app key yet', 'Mint one first')
+    Store.apiKey = lastAppKey
+    toast('ok', 'App key activated', 'X-API-Key calls will use it — items it creates are auto-scoped')
+  }
+
+  async function createAppItem() {
+    if (!selectedApp) return toast('err', 'No app selected', 'Pick an app from the list first')
+    const name = g('ai-name')
+    if (!name) return toast('err', 'Name required', 'Items need a name')
+    const r = await api('POST', '/api/v1/db/items', { name, app_id: selectedApp.id })
+    consoleLog('console', 'POST', '/api/v1/db/items', r)
+    if (r.status === 201) {
+      document.getElementById('ai-name').value = ''
+      toast('ok', 'Item created', `scoped to ${selectedApp.slug}`)
+      loadAppItems()
+      listApps() // item counters changed
+    }
+  }
+  async function loadAppItems() {
+    if (!selectedApp) return
+    const r = await api('GET', '/api/v1/db/items?app_id=' + encodeURIComponent(selectedApp.id))
+    consoleLog('console', 'GET', '/api/v1/db/items?app_id=' + selectedApp.id, r)
+    const items = r.data?.items || []
+    renderCards('app-items-grid', items, [
+      { label: 'id', get: (i) => i.id, mono: true },
+      { label: 'name', get: (i) => i.name },
+      { label: 'app', get: () => selectedApp.slug, color: () => 'var(--green)' },
+      { label: 'created', get: (i) => fmtA(i.created_at) },
+    ])
+  }
+
+  async function deleteApp() {
+    if (!selectedApp) return toast('err', 'No app selected', 'Pick an app from the list first')
+    if (!confirm(`Delete app "${selectedApp.name}"? Its keys survive as personal keys. Events are kept.`)) return
+    const r = await api('DELETE', '/api/v1/apps/' + selectedApp.id)
+    consoleLog('console', 'DELETE', '/api/v1/apps/' + selectedApp.id, r)
+    if (r.status === 200) {
+      toast('ok', 'App deleted', r.data?.note || '')
+      hideDetail()
+      listApps()
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    if (Store.token) listApps()
+  })
+</script>
+</body>
+</html>

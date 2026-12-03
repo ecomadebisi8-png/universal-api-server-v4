@@ -1,0 +1,73 @@
+Testing v3.3 at https://universal-api-server-v3.ecomadebisi8-94e.workers.dev
+
+✅ GET / health — v3.3.0 env=production
+✅ health db ping — db=connected
+✅ security headers present
+✅ no-store on API responses
+✅ register weak password -> 400 — status=400
+✅ register bad email -> 400 — status=400
+✅ register — v33test_1795700247206@example.com
+✅ register duplicate -> 409 — status=409
+✅ login — v33test_1795700247206@example.com
+✅ login bad password -> 401 — status=401
+✅ GET /me with JWT — v33test_1795700247206@example.com
+✅ GET /me no token -> 401 — status=401
+✅ GET /me no token -> 401 (repeat) — status=401
+✅ GET /profile/me with JWT — avatar=none
+✅ GET /profile/me no token -> 401 — status=401
+✅ malformed JSON -> 400 — status=400
+✅ unknown path -> 404 — /nope
+✅ api-keys bad permissions -> 400 — status=400
+✅ api-keys create — sk_live_f5e78b...
+✅ api-keys list real — 1 key(s), hash not leaked
+✅ db/items create — id=5
+✅ db/items empty name -> 400 — status=400
+✅ db/items list — count=2
+✅ db/items get by id — id=5
+✅ db/items delete — id=5
+✅ db/items delete again -> 404 — status=404
+✅ db/items no auth -> 401 — status=401
+✅ admin/stats no token -> 401 — status=401
+✅ admin/stats non-owner -> 403 — status=403
+✅ project-alpha no auth -> 401 — status=401
+✅ project-alpha with JWT — ok
+✅ events module info — v3.3
+✅ events disabled kill-switch is OFF (enabled=true) — enabled=true
+✅ events history since=0 — count=8
+✅ history contains api_key.created — types=[item.created,user.registered,user.login,api_key.created,item.deleted]
+✅ history contains item.created — global events present
+✅ history contains user.login — own user events present
+✅ history cursor advances — cursor=22
+✅ history since=cursor returns [] — count=0
+✅ events history no auth -> 401 — status=401
+✅ sync/changes since=0 — count=8 server_time=2026-11-26T13:37:54.226Z
+✅ sync/changes since=cursor returns [] — count=0
+✅ sync/changes no auth -> 401 — status=401
+✅ SSE no auth -> 401 — status=401 body={"error":"Missing Authorization header or X-API-Key"}
+✅ SSE connect with Bearer — status=200 ct=text/event-stream
+✅ SSE: item created (JWT) — id=6
+✅ SSE receives item.created within 4s — in 1659ms (1 frames)
+✅ SSE connect with API key — status=200
+✅ SSE: item created (API key) — id=7
+✅ SSE (API key) receives item.created within 4s — in 1486ms (1 frames)
+✅ SSE invalid API key -> 401 — status=401
+✅ change-password wrong current -> 401 — status=401
+✅ change-password same password -> 400 — status=400
+✅ change-password too short -> 400 — status=400
+✅ change-password — All sessions were signed out - log in again
+✅ login old password -> 401 — status=401
+✅ logout-all — logged_out_everywhere
+✅ api-keys create readonly — sk_live_199b0e...
+✅ readonly key GET items -> 200 — status=200
+✅ readonly key POST items -> 403 — status=403
+
+60 passed, 0 failed
+
+## Kill switch — VERIFIED 2026-11-26 (local wrangler dev, --var REALTIME_ENABLED:false)
+GET /api/v1                  -> 503 {"error":"Realtime disabled","enabled":false}
+GET /api/v1/events           -> 503 (same)
+GET /api/v1/events/history   -> 503 (same)
+GET /api/v1/sync/changes     -> 503 (same)
+GET /api/v1/auth/me          -> 200 (rest of API unaffected)
+Note: unauthenticated requests hit authOrApiKey first, so a valid token is
+required to observe the 503. No redeploy was needed for this test.

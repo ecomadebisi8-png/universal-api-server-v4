@@ -1,0 +1,596 @@
+<div align="center">
+
+# Universal API Server
+
+### The whole server, explained — every endpoint, every feature, how to use it
+
+**v4.0.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+
+Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
+Test UI: **[Webhooks console](https://ecomadebisi8-png.github.io/universal-api-server-v3.1/test-ui/webhooks.html)**
+Maintained for Temiloluwa — this file is the single source of truth for the server.
+Updated with every release. Newest details always in [CHANGELOG.md](./CHANGELOG.md).
+
+</div>
+
+---
+
+## 1. What this is
+
+One backend for everything. Not a microservice, not a demo — a **complete
+product API** that any app, bot, website or device can register on, get an API
+key, and immediately get:
+
+- **Accounts** — register/login, JWT sessions, refresh tokens, OTP, API keys
+- **A database** — D1 (SQLite) key-value + structured items, scoped per app
+- **AI** — chat + embeddings through Cloudflare Workers AI, an OpenAI-compatible
+  endpoint (`POST /v1/chat/completions`), persistent conversations and user
+  memory (shipped in v3.6)
+- **Real-time** — a live event bus (SSE feed + cursor sync) that every module
+  publishes to (v3.3)
+- **Multi-app namespacing** — logged-in users create "apps"; API keys and data
+  live inside an app; an app key can't see outside its app (v3.5)
+- **Webhooks** — your server calls back when things happen, HMAC-signed,
+  retried, dead-lettered — plus a **built-in test inbox** so you can watch real
+  verified deliveries arrive without deploying any receiver (v3.7 → v3.8.1, current)
+- **File storage** — profile avatars in Backblaze B2 with signed read URLs
+- **Admin** — stats, user list, role management, request logs
+
+Everything runs on **Cloudflare's free tier** — no server to run, no card
+required for what's deployed today (§15).
+
+---
+
+## 2. 60-second quick start
+
+```bash
+# 1. Register and capture the access token
+curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"me@example.com","password":"StrongPass123!"}'
+# → { "access_token": "eyJ…", "user": {…} }
+
+# 2. POST your first item (JWT accepted, API key also works)
+TOKEN=eyJ… # paste the one you got
+curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/db/items \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"first-note"}'
+
+# 3. Create an app + an app-scoped key (server-to-server traffic uses these)
+curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/apps \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"my-backend","slug":"my-backend"}'
+# → { "app": { "id": "app_…" } }
+curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/apps/app_…/keys \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"server-key"}'
+# → { "key": "…" } — save it: shown once (prefix shown after)
+
+# 4. Chat with the built-in AI (uses the key or JWT)
+curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/ai/chat \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"message":"Explain D1 to me like I am 12","model":"@cf/meta/llama-3.1-8b-instruct"}'
+```
+
+That's the whole loop: **account → data → app keys → AI**. Everything below is
+the same idea, extended.
+
+---
+
+## 3. How requests are authenticated
+
+Three credentials, one identity model. Your account (email) is the root; apps
+and keys hang off it.
+
+| Credential | Header | Use it for | Notes |
+|---|---|---|---|
+| **JWT** | `Authorization: Bearer eyJ…` | browser/mobile apps, your own frontend | lives ~1h, refresh via `POST /api/v1/auth/refresh` |
+| **API key** | `X-API-Key: uas_…` or `Authorization: Bearer uas_…` | servers, scripts, SDKs, webhooks receivers | scoped to an app in v3.5; each key has its own D1 quotas |
+| **Neither** | — | public info only | health, AI model catalog, webhook event catalog |
+
+Default key: at signup every account gets a **default API key** minted
+server-side, returned at every login (`POST /api/v1/auth/login` →
+`default_key`), rotatable at `POST /api/v1/auth/api-keys/default/rotate`. It's
+owner-class and **not** app-scoped — see §14.
+
+---
+
+## 4. Full endpoint map
+
+Base URL below is shortened to what follows
+`https://universal-api-server-v3.ecomadebisi8-94e.workers.dev`.
+
+### Health
+
+| Method | Endpoint | Auth | What it does |
+|---|---|---|---|
+| GET | `/` | — | service heartbeat: version, uptime, env, D1 status |
+| GET | `/openapi.json` | — | the full OpenAPI 3.1 spec — every operation has an `operationId` (SDKs generate from this) |
+| GET | `/docs` | — | Swagger UI — every endpoint, tryable in a browser |
+
+The root payload also states the local date/time (Africa/Lagos), handy for
+debugging timezone bugs.
+
+### Auth — `/api/v1/auth`
+
+| Method | Endpoint | Auth | Body / notes |
+|---|---|---|---|
+| POST | `/register` | — | `{email, password}` → `{access_token, refresh_token, user, default_key}` |
+| POST | `/login` | — | `{email, password}` → same shape; `default_key` returned here too |
+| POST | `/refresh` | — | `{refresh_token}` → new token pair |
+| POST | `/logout` | JWT | forgets this device's session |
+| POST | `/logout-all` | JWT | revokes every refresh token for the account |
+| POST | `/change-password` | JWT | `{old_password, new_password}` |
+| POST | `/send-otp` | JWT | email verification code (delivery wired in v3.8) |
+| POST | `/verify-otp` | JWT | `{code}` |
+| GET | `/me` | JWT | the authenticated user |
+| GET | `/api/v1/auth/api-keys` | JWT | list your keys (masked) |
+| POST | `/api/v1/auth/api-keys` | JWT | `{name, app_id?}` → key shown **once** |
+| DELETE | `/api/v1/auth/api-keys/:id` | JWT | revoke |
+| GET | `/api/v1/auth/api-keys/default` | JWT | metadata for your default key |
+| POST | `/api/v1/auth/api-keys/default/rotate` | JWT | new default key (returned once) |
+
+Passwords are hashed with PBKDF2 (Workers WebCrypto — no bcrypt native bindings
+on the edge).
+
+### Apps — `/api/v1/apps`
+
+| Method | Endpoint | Body / notes |
+|---|---|---|
+| POST | `/` | `{name, slug}` → create an app (unique slug per account) |
+| GET | `/` | list your apps |
+| GET | `/:id` | detail |
+| POST | `/:id/keys` | mint an **app-scoped** key: `{name}` |
+| DELETE | `/:id` | delete app; its keys stop being scoped and survive as owner-class |
+
+App keys are how mobile games, browsers, IoT gadgets and other **clients**
+authenticate. Server-side automations that touch everything use the default key.
+
+### Database — `/api/v1/db`
+
+| Method | Endpoint | Body / notes |
+|---|---|---|
+| POST | `/items` | `{name, …}` — any JSON shape is stored (see `data` column) |
+| GET | `/items` | list (cursor pagination land in v3.9) |
+| GET | `/items/:id` | fetch one |
+| DELETE | `/items/:id` | soft delete |
+
+With an app key you only ever see that app's rows — enforced server-side, not
+just by the SQL `WHERE` (§14).
+
+### AI — `/api/v1/ai`
+
+| Method | Endpoint | Body / notes |
+|---|---|---|
+| POST | `/chat` | `{messages: [{role: system|user|assistant, content}], model?, max_tokens?, temperature?, stream?, finetune?, conversation_id?}` → token stream by default; `stream:false` returns one JSON body `{status, model, finetune, response, usage, conversation_id}` |
+| POST | `/embed` | `{texts: string[]}` (1–100) → 768-dim vectors (useful for search) |
+| GET | `/models` | model catalog with public monthly quotas |
+| GET | `/quota` | your daily usage vs. the free-tier limit |
+| POST | `/conversations` | `{title}` → a persistent chat thread |
+| GET | `/conversations` | your threads |
+| GET | `/conversations/:id/messages` | full history of a thread |
+
+Conversation + memory endpoints (v3.6) summarised:
+
+| Method | Endpoint | Body / notes |
+|---|---|---|
+| GET | `/conversations/:id` | thread + messages |
+| PATCH | `/conversations/:id` | rename / archive |
+| DELETE | `/conversations/:id` | delete thread |
+| POST | `/memory` | `{content}` — a fact the AI should remember about you |
+| GET | `/memory` | your stored facts |
+| DELETE | `/memory/:id` | forget one fact |
+
+**OpenAI-compatible endpoint** — so existing SDKs work unchanged:
+
+```bash
+POST /v1/chat/completions     # { "model": "llama-3.1-8b-instruct", "messages": [...], "stream": true }
+GET  /v1/models
+```
+
+Model catalog: Llama 3.1 8B (chat, default), BGE (embeddings), Whisper
+(transcription), LLama Guard (safety classification). Responses stream over
+SSE so the test UI typewriter effect is the server, not a fake.
+
+### Events — the real-time bus — `/api/v1`
+
+| Method | Endpoint | What it does |
+|---|---|---|
+| GET | `/:app/events` | **SSE stream** of live events for one app |
+| GET | `/events/history` | last N events (JWT or key) |
+| GET | `/sync/changes?since=<cursor>` | cursor sync — "what changed since I was last here" |
+
+Every action — signup, item create, key mint, AI message, app rename — is
+published as an event (v3.3). Webhooks (v3.7) consume this same bus; so can
+your app. For a web client:
+
+```js
+const es = new EventSource('https://…/api/v1/my-app/events')
+es.onmessage = (e) => console.log(JSON.parse(e.data))
+```
+
+### Webhooks — `/api/v1/webhooks` (v3.7 — current)
+
+Register a URL; the server POSTs every matching event, signed.
+
+| Method | Endpoint | Body / notes |
+|---|---|---|
+| POST | `/` | `{url, events[], description?}` → subscription + `whsec_…` secret **(shown once)** |
+| GET | `/` | list yours; secrets masked |
+| GET | `/events` | the subscribable catalog — public info |
+| GET | `/:id` | detail + recent deliveries |
+| GET | `/:id/deliveries` | outbox: status, attempts, http code, error, next retry |
+| PATCH | `/:id` | update url/events/active (pause + resume) |
+| DELETE | `/:id` | delete; pending cancelled, delivered history kept |
+| POST | `/:id/test` | synchronous signed test POST → returns the HTTP result |
+| POST/GET/DELETE | `/inbox` | the built-in receiver: point a webhook here, watch verified landings (§7) |
+
+Events you can subscribe to:
+`user.registered`, `user.login`, `api_key.created`, `api_key.deleted`,
+`app.created`, `app.deleted`, `item.created`, `item.deleted`,
+`ai.conversation.created`, `ai.message.created`, `ai.memory.added`,
+`webhook.created`.
+
+**How receiving works** — your endpoint gets:
+
+```
+POST https://your-app.example.com/uas-hook
+Content-Type: application/json
+X-UAS-Signature: t=1732990000,v1=b6a…           ← HMAC — see §7
+X-UAS-Event: item.created
+X-UAS-Delivery: dlv_…
+{ "id": "evt_…", "type": "item.created", "created_at": "…", "data": {…} }
+```
+
+Respond `2xx` to mark delivered. `4xx` (except 408/429) is terminal. Anything
+else is retried with exponential backoff (2m → 4m → … capped at 1h, **8
+attempts**) and lands in `dead` status where you can see it — nothing is
+silently dropped. Cron fires every minute, so expect delivery within ~1–2
+minutes of the event. A webhook URL must be **https** (plain http would leak
+the payload in transit).
+
+### Profile & files — `/api/v1/profile`
+
+| Method | Endpoint | Body / notes |
+|---|---|---|
+| GET | `/` | your profile |
+| PATCH | `/` | update fields |
+| GET/POST | `/avatar/upload`, `/avatar/display-url` | B2-backed avatar flow |
+| GET | `/avatar` | fetch your avatar image |
+
+Avatars live in a private B2 bucket; reads are served through short-lived
+signed URLs minted by the worker (no public bucket).
+
+### Admin — `/api/v1/admin` (admin role only)
+
+`GET /stats`, `GET /users`, `GET /users/:id`, `POST /users/:id/role`,
+`GET /logs`, `GET /me`.
+
+---
+
+## 3.5. API docs (browse and try every endpoint)
+
+- **`GET /openapi.json`** — the full OpenAPI 3.1 spec (48 paths, security declared
+  per endpoint). This is the machine-readable contract; SDK generators and
+  Postman both consume it.
+- **`GET /docs`** — Swagger UI in your browser: every endpoint clickable, with
+  the right auth declared, so you can fire real calls against the live worker
+  without writing any code.
+
+Both are public, like the AI model catalog.
+
+## 5. How to use it — three ways
+
+### A. With curl (above)
+
+Fine for one-off checks and shell scripts. Always store keys in env vars,
+never in URLs or command history:
+
+```bash
+export UAS_TOKEN=eyJ…      # or UAS_KEY=uas_…
+```
+
+### B. From JavaScript / Node
+
+The UI does exactly this (`test-ui/assets/app.js`):
+
+```js
+const BASE = 'https://universal-api-server-v3.ecomadebisi8-94e.workers.dev'
+export async function api(method, path, { token, body } = {}) {
+  const r = await fetch(BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  if (!r.ok) throw new Error(`${path} → ${r.status}`)
+  return r.json()
+}
+
+const me = await api('GET', '/api/v1/auth/me', { token })
+const item = await api('POST', '/api/v1/db/items', { token, body: { name: 'note-1' } })
+
+// Streaming AI — same EventSource pattern as the bus:
+const es = new EventSource(`${BASE}/api/v1/my-app/events`)
+```
+
+Minimal Node signature-verification for webhooks (copy into your receiver):
+
+```js
+import crypto from 'node:crypto'
+export function verify(rawBody, sigHeader, secret, skewSec = 300) {
+  const [t, v] = sigHeader.split(',').map((p) => p.trim())
+  const ts = Number(t.slice(2)), v1 = v.slice(3)
+  if (Math.abs(Date.now() / 1000 - ts) > skewSec) return false      // replay guard
+  const digest = crypto.createHmac('sha256', secret)
+    .update(ts + '.' + rawBody).digest('hex')
+  return crypto.timingSafeEqual(Buffer.from(digest), Buffer.from(v1))
+}
+```
+
+Read the raw body — re-stringifying parsed JSON breaks the HMAC (key order
+and whitespace matter).
+
+### C. From Python / other SDKs
+
+v3.9 shipped both pilots. **Install the SDKs** (they live in your home
+folder, outside the server repo):
+
+```python
+pip install -e ~/uas-python        # JS: npm i uas-kestrel-12e461
+from uas import UAS, verify_webhook_signature
+
+uas = UAS()
+uas.login(email="me@example.com", password="StrongPass123!")   # token adopted
+item = uas.create_item(name="note-1")
+reply = uas.ai_chat(messages=[{"role": "user", "content": "hi"}], stream=False)
+```
+
+Same surface as the JS SDK, zero runtime dependencies, 10/10 live smoke
+in each. The stdlib `requests` recipe still works if you'd rather not
+install anything:
+
+```python
+import requests
+BASE = "https://universal-api-server-v3.ecomadebisi8-94e.workers.dev"
+tok = requests.post(f"{BASE}/api/v1/auth/register",
+    json={"email": "me@example.com", "password": "StrongPass123!"}).json()
+H = {"Authorization": f"Bearer {tok['access_token']}"}
+requests.post(f"{BASE}/api/v1/db/items", headers=H, json={"name": "note"})
+# OpenAI SDK also works directly:
+from openai import OpenAI
+client = OpenAI(base_url=f"{BASE}/v1", api_key=tok["default_key"])
+chat = client.chat.completions.create(
+    model="llama-3.1-8b-instruct",
+    messages=[{"role": "user", "content": "hi"}])
+```
+
+---
+
+## 6. Using the test UI (no code required)
+
+Live at
+`https://ecomadebisi8-png.github.io/universal-api-server-v3.1/test-ui/` —
+one page per module, all talking to the live worker:
+
+| Page | What you do there |
+|---|---|
+| `index.html` | the console home / feature map |
+| `status.html` | live heartbeat, version, uptime, D1 state |
+| `auth.html` | register, login, OTP, change password — captures your token into the UI |
+| `api-keys.html` | list keys, create app-scoped keys, the default-key card (reveal/copy/rotate/use-as-active) |
+| `apps.html` | create apps, mint app keys, tag and remove apps |
+| `sandbox.html` | every endpoint as a clickable form — fastest way to try an endpoint |
+| `database.html` | create/read/delete items; see which app scope returned them |
+| `admin.html` | stats, users, roles, logs (admin role) |
+| `ai.html` | AI playground — streaming chat, conversations sidebar, memory manager, OpenAI-compat copy |
+| `events.html` | live SSE stream + cursor sync playground |
+| `webhooks.html` | register webhooks (secret reveal), event catalog, per-webhook outbox with status/attempts/error, signed test, pause/resume/delete, copy-paste Node verifier, **built-in test inbox** (one-click "Create webhook → inbox" → verified landings with signatures) |
+
+**Traffic light for tokens:** every page has a token bar. If a call returns
+`401`, log in on `auth.html` first; the bar shows whether you're using the JWT
+or an API key as the active credential.
+
+---
+
+## 7. Webhook signatures in detail (v3.7)
+
+Each envelope carries three headers — `X-UAS-Signature`,
+`X-UAS-Event`, `X-UAS-Delivery`. The signature is:
+
+```
+t = unix seconds when the server signed
+v1 = hex(HMAC-SHA256(secret, "<t>.<raw body string>"))
+```
+
+Verify with the snippet in §5B. Reject `t` older than 5 minutes (anti-replay).
+Rotating = delete + re-register (secrets are hashed at rest and only shown at
+creation, exactly like API keys).
+
+### Test it in 60 seconds — the built-in inbox
+Don't want to stand up a receiver just to try webhooks? Point a subscription at
+**`POST /api/v1/webhooks/inbox`** — the worker receives its own webhook,
+verifies the real HMAC against the stored secret, and shows you the verdict.
+A Cloudflare quirk (a worker fetching its own `*.workers.dev` hostname gets a
+404) is handled by delivering inbox URLs **in-process**: identical signing and
+verification, no network hop. External URLs are untouched.
+
+```bash
+# 1. point a webhook at the inbox
+curl -X POST $B/api/v1/webhooks -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' \
+  -d "{\"url\":\"$B/api/v1/webhooks/inbox\",\"events\":[\"item.created\"]}"
+
+# 2. fire a real event — POST an item (or use /api/v1/db/items with your key)
+
+# 3. watch the verified landings
+curl $B/api/v1/webhooks/inbox -H "Authorization: Bearer $TOK"
+# → deliveries with "verified": 1 and the actual signature header
+```
+
+In the console (`webhooks.html`) it's one button: **Create webhook → inbox**,
+then trigger any event — verified badges and payloads appear live.
+
+Delivery states you may observe in the outbox: `pending` (queued / waiting for
+retry backoff), `delivered`, `retrying` (attempt N failed, next retry
+scheduled), `dead` (8 attempts exhausted — fix your receiver, then re-send with
+the test button).
+
+---
+
+## 8. Architecture in one picture
+
+```
+                         ┌────────────────────────────┐
+   browser / SDK ───────▶│  Worker (Hono app)          │
+   curl / python  ──────▶│  src/index.ts               │
+                         │                            │
+   middlewares:          │  JWT / API-key auth (RBAC) │
+   CORS · logs · rate ──▶│  per-route rate limits     │
+                         │                            │
+   modules (routers):    │  auth · api-keys · apps ·  │
+                         │  db · ai · ai-convos ·     │
+                         │  events · webhooks ·       │
+                         │  profile · admin ·         │
+                         │  openai-compat (/v1)       │
+                         └───┬──────────┬─────────┬───┘
+                             │          │         │
+                    D1 (users,   Workers AI    B2 bucket
+                    apps, keys, (chat, embed)  (avatars,
+                    items, events,             private +
+                    webhooks,                 signed URLs)
+                    deliveries)
+                             │
+                    Cron (every minute)  ──▶ webhook outbox scan + deliver
+                    Cron (daily 04:00)    ──▶ retention prune
+```
+
+The event bus (`src/lib/events.ts` + `events` table) is the spine: routes
+publish; webhooks, SSE, `/sync/changes` all consume it.
+
+**Mount order is load-bearing** (this cost us debugging time in v3.4): the
+catch-all `events` router mounts at `/api/v1` **after** the specific modules,
+and auth guards are scoped per sub-path, otherwise public routes get swallowed.
+A comment is kept in `src/index.ts`.
+
+---
+
+## 9. Data model (D1 tables)
+
+- `users` — identity, bcrypt-style PBKDF2 hash, role
+- `refresh_tokens` — rotating session tokens (per device)
+- `api_keys` — owner-class or `app_id`-scoped, AES-GCM encrypted at rest, per-key usage counters
+- `apps` — user-created application namespaces
+- `items` — your data rows (any JSON), tagged by app when written with an app key
+- `events` — append-only event log with a monotonic `seq` (the sync cursor)
+- `webhooks` — subscriptions (url, events JSON, secret hash, active)
+- `webhook_deliveries` — the outbox (event snapshot, status, attempts, http code, error, next_retry_at)
+- `ai_conversations` / `ai_messages` / `ai_memory` — chat threads and remembered facts (v3.6)
+
+Password hashing = PBKDF2-SHA256, 100k+ iterations. API keys and webhook
+secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
+
+## 10. Limits and quotas (free tier)
+
+| Thing | Limit |
+|---|---|
+| Worker requests | 100k/day (Cloudflare free) |
+| D1 reads / writes | 5M+100k per day |
+| AI (default model) | public daily cap at `/api/v1/ai/models`, enforced per key with `429 + Retry-After` |
+| Webhook delivery | 8 attempts, backoff capped at 1h, batch 10 per cron tick |
+| Body size | 1 MB (Worker platform limit) |
+| Webhook URLs | https only, one exception: the built-in inbox (`/api/v1/webhooks/inbox`), which delivers in-process — see §7 |
+
+## 11. Errors you will actually hit
+
+- `401` — credential missing, wrong, or expired → re-login; `403` — role/app
+  scope violation (e.g. app key touching another app)
+- `404` — wrong path, or a resource that exists but belongs to someone else
+  (we don't leak existence)
+- `429` — AI quota or rate limit; wait `Retry-After` seconds
+- Read-after-write lag: D1 replicas lag ~1s — if a just-created key 401s,
+  wait 2 seconds, don't mint three more
+- Webhook not firing? check the **events** page (is the event on the bus?) then
+  the webhook's **outbox** (queued? dead? what http code?)
+
+## 12. Security model (read before exposing data)
+
+- CORS is open by nature of the public test UI; your apps should still send
+  credentials only over HTTPS and prefer API keys over JWTs for servers
+- Keys and secrets: hashed at rest, shown once, rotate by creating a new one
+- Webhook payloads are signed (HMAC) and replay-windowed
+- Admin endpoints require the `admin` role — set it via the admin table, not
+  an API
+- File reads (avatars) are gated through signed URLs — the B2 bucket is
+  private, the URL is the only door
+
+## 13. Roadmap
+
+- **v3.8** — ✅ OpenAPI 3.1 + Swagger UI — shipped, see §3.5
+- **v3.9** — ✅ SDK pilots shipped: JS (`~/uas-kestrel-12e461`) + Python
+  (`~/uas-python`), spec repaired to match the server (operationIds on all
+  61 operations), SDK smoke tests in the suite, `examples/`
+- **v4.0** — the fork: fresh D1 (`universal-api-db-v4`), new worker, identity
+  completion (password reset, role-system fix, session management…) —
+  full plan in `PLAN-v4.md`
+- **v3.10+** — real OTP email delivery (Brevo), password reset, `uas-default`
+  LoRA training (Hugging Face AutoTrain → `wrangler ai finetune`)
+- **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
+  realtime rooms, queues for all background work
+
+## 14. Gotchas we already fixed (so you don't re-fix them)
+
+1. Catch-all routers eat public paths → mount specific routers **before** the
+   events catch-all; keep auth guards scoped per sub-path (comment in
+   `src/index.ts`).
+2. D1 read-after-write lag → poll freshly created keys before using them.
+3. `app.use('/')` on a sub-app meant to protect everything — protect specific
+   prefixes instead.
+4. Events SSE needs `text/event-stream` and to stay off buffered write helpers —
+   returned directly from the Hono handler.
+5. Webhook rows created and delivered in the **same cron tick** can be invisible
+   to that tick's delivery pass (D1 lag) — the next tick delivers; the test
+   suite polls for `attempts >= 1` for this reason.
+
+## 15. Deploying / running it yourself
+
+Local dev:
+
+```bash
+npm install
+npx wrangler dev            # local worker + D1 binding
+npx tsc --noEmit            # typecheck (part of every release)
+```
+
+Publish (the free tier is what's live):
+
+```bash
+npx wrangler deploy
+# D1 migrations: npx wrangler d1 migrations apply universal-api-db-v3 --remote
+```
+
+Required environment (wrangler.toml `[vars]` / secrets):
+`JWT_SECRET`, `AES_KEY` (api-key encryption), `B2_KEY_ID` + `B2_APP_KEY` +
+bucket name (avatars), `WEBHOOKS_ENABLED` (kill switch).
+
+## 16. Repo map
+
+```
+src/index.ts        app assembly, middleware, cron wiring, mount order
+src/version.ts      VERSION + uptime helpers
+src/routes/         one file per module (auth, ai, apps, db, events, webhooks…)
+src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store…
+src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
+tests/              live test suites (test-v3.7.mjs — 60/60, incl. both SDK smokes) + results files
+examples/           node-usage.mjs + python-usage.py — real usage, end to end
+test-ui/            the browser console (this project's face)
+CHANGELOG.md        newest-first release notes — the detail behind this README
+UPGRADE.md          version roadmap + snapshot repo table
+AI-MODELS.md        Workers AI models + Hugging Face LoRA training path
+```
+
+**Maintaining this file:** every release, update §4's endpoint table for any
+new/changed routes, the version banner, CHANGELOG link and roadmap §13. The
+test UI table (§6) gains a row when a new console page ships.

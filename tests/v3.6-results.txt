@@ -1,0 +1,66 @@
+
+=== Universal API Server v3.6 — live tests against https://universal-api-server-v3.ecomadebisi8-94e.workers.dev ===
+
+— health & version
+  ✅ health 200
+  ✅ version is 3.6.0
+  ✅ AI module map is v3.6 with memory endpoints (public)
+— session
+  ✅ register 201
+  ✅ register returns default_api_key
+— user memory CRUD
+  ✅ explicit memory created 201
+  ✅ exact-duplicate memory rejected 400
+  ✅ empty memory rejected 400
+  ✅ over-long memory rejected 400
+  ✅ memory list contains the fact
+  ✅ API key reads the OWNER memory (identity via key)
+  ✅ memory requires identity → 401
+— conversation CRUD
+  ✅ create conversation 201
+  ✅ conversation has id + title
+  ✅ create with foreign app_id → 404
+  ✅ list shows the conversation
+  ✅ rename conversation 200
+  ✅ foreign/unknown conversation → 404
+— chat + persistence
+  ✅ chat with conversation 200
+  ✅ chat echoes conversation_id
+  ✅ chat returns a reply
+  ✅ user + assistant messages persisted (after D1 lag)
+  ✅ history has user then assistant
+  ✅ history has no duplicates
+  ✅ second turn 200
+  ✅ second turn persisted (4 messages)
+  ✅ list reports message_count + last_message
+— memory in context
+  ✅ chat with memory context 200
+  ℹ️  model recall of stored fact: " Chelsea FC"
+  ✅ model recall includes the stored fact (soft)
+— auto memory extraction
+  ✅ auto-extracted memories appear (after D1 lag)
+— cross-device sync
+  ✅ second login 200
+  ✅ same conversation visible from the second device
+  ✅ same message history from the second device
+  ✅ same memory facts from the second device
+— ownership isolation
+  ✅ another user cannot read the conversation → 404
+  ✅ another user cannot chat in it → 404
+  ✅ another user sees their own memory only
+— stateless compatibility
+  ✅ chat without conversation_id still works (stateless)
+  ✅ unknown conversation_id → 404
+  ✅ garbage key → 401
+  ✅ OpenAI-compatible endpoint still 200
+  ✅ quota endpoint 200
+— delete paths
+  ✅ delete explicit memory 200
+  ✅ memory gone from list
+  ✅ delete same memory again → 404
+  ✅ delete conversation 200
+  ✅ conversation 404 after delete (cascade messages)
+  ✅ messages cascade with the conversation
+  ✅ delete unknown conversation → 404
+
+=== RESULTS: 49 passed, 0 failed ===

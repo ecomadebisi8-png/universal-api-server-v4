@@ -1,0 +1,65 @@
+
+=== Universal API Server v3.5 — live tests against https://universal-api-server-v3.ecomadebisi8-94e.workers.dev ===
+
+— health & version
+  ✅ health 200
+  ✅ version is 3.5.0
+  ✅ GET /ai/models public (no auth) → 200
+— register / login / default key
+  ✅ register 201
+  ✅ register returns default_api_key
+  ✅ default key is owner-shaped (sk_live_)
+  ✅ register returns access_token
+  ✅ login 200
+  ✅ login re-loads the same default key
+  ✅ login returns access_token
+  ✅ GET /auth/me 200
+— apps: create / list / detail
+  ✅ create app 201
+  ✅ app has id + slug
+  ✅ app is ownership-scoped
+  ✅ duplicate-name app gets suffixed slug
+  ✅ second distinct app created
+  ✅ empty name rejected 400
+  ✅ list apps 200 + count
+  ✅ app detail 200 with counters
+  ✅ apps are JWT-only (401 without token)
+— app-scoped keys
+  ✅ mint app key 201
+  ✅ app key plaintext returned
+  ✅ app key is standard class
+  ✅ mint key on foreign app → 404
+  ✅ fresh app key authenticates (after D1 lag)
+— item scoping
+  ✅ app key creates an item (auto-scoped)
+  ✅ app key writing to another app → 403
+  ✅ app key list is forced to its app
+  ✅ list echoes app_id
+  ✅ JWT creates an item in owned app
+  ✅ JWT creates an item in second app
+  ✅ JWT list filtered by app_id
+  ✅ JWT item in foreign app → 404
+  ✅ personal (unscoped) item still 201
+— personal keys with app scope
+  ✅ create key with owned app_id 201
+  ✅ create key with foreign app_id → 404
+  ✅ key list shows app_name for scoped keys
+— events carry app_id (live stream)
+  ✅ SSE delivers app.created live
+  ✅ app.created carries app id in payload
+  ✅ SSE delivers item.created live
+  ✅ item.created carries app id in payload
+— default key regressions
+  ✅ GET default info 200
+  ✅ owner default key is rotate-only (403)
+  ✅ rotate default 200 + new plaintext
+  ✅ old default key is dead after rotate
+  ✅ new default key works
+— app deletion
+  ✅ delete app 200
+  ✅ deleted app 404
+  ✅ app key survives deletion (un-scoped)
+— SSE regression
+  ✅ SSE stream opens with Bearer
+
+=== RESULTS: 50 passed, 0 failed ===

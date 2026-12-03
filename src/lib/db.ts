@@ -1,0 +1,988 @@
+/* ============================================================
+   Database helpers (D1)
+   ============================================================ */
+
+export async function ensureAuthTables(db: D1Database) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS users (
+      id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      role          TEXT NOT NULL DEFAULT 'user',
+      created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS refresh_tokens (
+      id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      user_id    TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+  `).run()
+
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS otp_codes (
+      id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      email      TEXT NOT NULL COLLATE NOCASE,
+      code_hash  TEXT NOT NULL DEFAULT '',
+      attempts   INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      used       INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      user_id     TEXT,
+      name        TEXT NOT NULL,
+      key_hash    TEXT NOT NULL UNIQUE,
+      permissions TEXT NOT NULL DEFAULT '[]',
+      last_used   TEXT,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+      expires_at  TEXT
+    )
+  `).run()
+
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS api_logs (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      endpoint   TEXT NOT NULL,
+      method     TEXT NOT NULL,
+      ip         TEXT NOT NULL,
+      user_id    TEXT,
+      api_key_id TEXT,
+      status     INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+
+  // Items table (existing)
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+
+  // v3 migration: api_keys gains an owning user (safe to re-run - error ignored if present)
+  try {
+    await db.prepare(`ALTER TABLE api_keys ADD COLUMN user_id TEXT`).run()
+  } catch {
+    // column already exists on a v3 database
+  }
+
+  // v3.2 migration: per-user avatar URL (profile pictures live in B2, not D1)
+  try {
+    await db.prepare(`ALTER TABLE users ADD COLUMN avatar_url TEXT`).run()
+  } catch {
+    // column already exists on a v3.2 database
+  }
+
+  // v3.4 migrations: API keys gain a class (owner/standard) + an encrypted
+  // plaintext column for the default key only (returned at login).
+  try {
+    await db.prepare(`ALTER TABLE api_keys ADD COLUMN key_class TEXT NOT NULL DEFAULT 'standard'`).run()
+  } catch {
+    // column already exists on a v3.4 database
+  }
+  try {
+    await db.prepare(`ALTER TABLE api_keys ADD COLUMN key_cipher TEXT`).run()
+  } catch {
+    // column already exists on a v3.4 database
+  }
+
+  // v3.5 migrations: multi-app namespacing — app-scoped keys, items, events.
+  // apps are owned by a user; NULL app_id means "personal / not app-scoped".
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS apps (
+      id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      owner_user_id TEXT NOT NULL,
+      name          TEXT NOT NULL,
+      slug          TEXT NOT NULL,
+      description   TEXT NOT NULL DEFAULT '',
+      created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_owner_slug ON apps(owner_user_id, slug)`).run()
+  try {
+    await db.prepare(`ALTER TABLE api_keys ADD COLUMN app_id TEXT`).run()
+  } catch {
+    // column already exists on a v3.5 database
+  }
+  try {
+    await db.prepare(`ALTER TABLE items ADD COLUMN app_id TEXT`).run()
+  } catch {
+    // column already exists on a v3.5 database
+  }
+  try {
+    await db.prepare(`ALTER TABLE events ADD COLUMN app_id TEXT`).run()
+  } catch {
+    // column already exists on a v3.5 database
+  }
+
+  // v3.6 migrations: persistent AI conversations + user memory (D1).
+  // Conversations are per-user (optionally app-scoped) so a user keeps
+  // chatting from any device; memories are distilled facts about the
+  // user injected as context so the AI "remembers" everything.
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS ai_conversations (
+      id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      user_id    TEXT NOT NULL,
+      app_id     TEXT,
+      title      TEXT NOT NULL DEFAULT 'New chat',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_ai_conv_user ON ai_conversations(user_id, updated_at)`).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS ai_messages (
+      id                TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      conversation_id   TEXT NOT NULL,
+      user_id           TEXT NOT NULL,
+      role              TEXT NOT NULL,
+      content           TEXT NOT NULL,
+      model             TEXT,
+      prompt_tokens     INTEGER,
+      completion_tokens INTEGER,
+      created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_ai_msg_conv ON ai_messages(conversation_id, created_at)`).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS ai_memories (
+      id                      TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      user_id                 TEXT NOT NULL,
+      content                 TEXT NOT NULL,
+      source_conversation_id  TEXT,
+      auto                    INTEGER NOT NULL DEFAULT 0,
+      created_at              TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at              TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_ai_mem_user ON ai_memories(user_id)`).run()
+
+  // v3.7 migrations: webhook outbox (subscriptions + retryable deliveries)
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS webhooks (
+      id          TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      user_id     TEXT NOT NULL,
+      url         TEXT NOT NULL,
+      secret      TEXT NOT NULL,
+      events      TEXT NOT NULL DEFAULT '[]',
+      active      INTEGER NOT NULL DEFAULT 1,
+      description TEXT NOT NULL DEFAULT '',
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_webhooks_user ON webhooks(user_id)`).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id            TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      webhook_id    TEXT NOT NULL,
+      event_type    TEXT NOT NULL,
+      body          TEXT NOT NULL,
+      signature     TEXT NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'pending',
+      attempts      INTEGER NOT NULL DEFAULT 0,
+      response_code INTEGER,
+      last_error    TEXT,
+      next_retry_at TEXT,
+      created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_wh_del_due ON webhook_deliveries(status, next_retry_at)`).run()
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS sync_state (
+      key        TEXT PRIMARY KEY,
+      value      TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+
+  // v3.1 migrations: OTP codes move from plaintext to salted hashes + attempt counter
+  try {
+    await db.prepare(`ALTER TABLE otp_codes ADD COLUMN code_hash TEXT NOT NULL DEFAULT ''`).run()
+  } catch {
+    // column already exists on a v3.1 database
+  }
+  try {
+    await db.prepare(`ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`).run()
+  } catch {
+    // column already exists on a v3.1 database
+  }
+  // Drop the legacy plaintext column: it is NOT NULL with no default, which
+  // breaks inserts once rows only carry code_hash. (Fresh DBs never create it.)
+  try {
+    await db.prepare(`ALTER TABLE otp_codes DROP COLUMN code`).run()
+  } catch {
+    // column already dropped (or never existed on a fresh v3.1 database)
+  }
+
+  // Rate limit counters (per-IP, per-minute window)
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS rate_limits (
+      ip           TEXT NOT NULL,
+      window_start INTEGER NOT NULL,
+      count        INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (ip, window_start)
+    )
+  `).run()
+
+  // Indexes
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_otp_codes_email ON otp_codes(email)`).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_otp_codes_expires ON otp_codes(expires_at)`).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)`).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id)`).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_api_logs_created ON api_logs(created_at)`).run()
+
+  // v3.3 event bus: append-only log streaming to SSE/sync clients
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS events (
+      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+      id         TEXT NOT NULL DEFAULT (lower(hex(randomblob(8)))),
+      type       TEXT NOT NULL,
+      user_id    TEXT,
+      actor      TEXT NOT NULL DEFAULT 'user',
+      payload    TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_events_user_seq ON events(user_id, seq)`).run()
+}
+
+/** Standalone bootstrap for the events table (SSE self-heals on open). */
+export async function ensureEventsTable(db: D1Database) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS events (
+      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+      id         TEXT NOT NULL DEFAULT (lower(hex(randomblob(8)))),
+      type       TEXT NOT NULL,
+      user_id    TEXT,
+      actor      TEXT NOT NULL DEFAULT 'user',
+      payload    TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_events_user_seq ON events(user_id, seq)`).run()
+}
+
+let bootstrapPromise: Promise<void> | null = null
+
+/**
+ * ensureAuthTables memoized per isolate. Every request previously ran ~13 D1
+ * write statements before serving; now it's once per cold start. A failed
+ * bootstrap resets the memo so the next request retries.
+ */
+export function ensureAuthTablesOnce(db: D1Database): Promise<void> {
+  if (!bootstrapPromise) {
+    bootstrapPromise = ensureAuthTables(db).catch((e) => {
+      bootstrapPromise = null
+      throw e
+    })
+  }
+  return bootstrapPromise
+}
+
+/* -- Row types -- */
+
+export type UserRow = { id: string; email: string; password_hash: string; role: string }
+export type RefreshTokenRow = { user_id: string; expires_at: string }
+export type OtpRow = { id: string; expires_at: string; used: number; attempts: number }
+export type ApiKeyRow = {
+  id: string
+  user_id: string | null
+  name: string
+  key_hash: string
+  permissions: string | string[]
+  expires_at: string | null
+  /** v3.4: 'owner' (default key) or 'standard' (user-created) */
+  key_class?: string | null
+  /** v3.5: app scope (NULL = personal key) */
+  app_id?: string | null
+}
+
+/* -- Users -- */
+
+export async function getUserByEmail(db: D1Database, email: string): Promise<UserRow | null> {
+  return await db.prepare(`SELECT id, email, password_hash, role FROM users WHERE email = ?`).bind(email).first<UserRow>()
+}
+
+export async function getUserById(db: D1Database, id: string): Promise<UserRow | null> {
+  return await db.prepare(`SELECT id, email, password_hash, role FROM users WHERE id = ?`).bind(id).first<UserRow>()
+}
+
+export async function createUser(db: D1Database, email: string, passwordHash: string, role = 'user'): Promise<string> {
+  const res = await db.prepare(
+    `INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?) RETURNING id`
+  ).bind(email, passwordHash, role).first<{ id: string }>()
+  return (res as { id: string }).id
+}
+
+export async function updateUserPassword(db: D1Database, userId: string, passwordHash: string) {
+  await db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`).bind(passwordHash, userId).run()
+}
+
+/** Profile row for the signed-in user (avatar + join date). */
+export async function getUserProfile(db: D1Database, userId: string): Promise<{ avatar_url: string | null; created_at: string | null } | null> {
+  return await db.prepare(`SELECT avatar_url, created_at FROM users WHERE id = ?`).bind(userId).first<{ avatar_url: string | null; created_at: string | null }>()
+}
+
+/** Set or clear (null) the user's avatar URL. */
+export async function setUserAvatar(db: D1Database, userId: string, url: string | null) {
+  await db.prepare(`UPDATE users SET avatar_url = ?, updated_at = datetime('now') WHERE id = ?`).bind(url, userId).run()
+}
+
+/* -- Refresh tokens -- */
+
+export async function storeRefreshToken(db: D1Database, userId: string, tokenHash: string, expiresAt: string) {
+  await db.prepare(
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)`
+  ).bind(userId, tokenHash, expiresAt).run()
+}
+
+export async function getRefreshToken(db: D1Database, tokenHash: string): Promise<RefreshTokenRow | null> {
+  return await db.prepare(`SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash = ?`).bind(tokenHash).first<RefreshTokenRow>()
+}
+
+export async function deleteRefreshToken(db: D1Database, tokenHash: string) {
+  await db.prepare(`DELETE FROM refresh_tokens WHERE token_hash = ?`).bind(tokenHash).run()
+}
+
+export async function deleteAllUserRefreshTokens(db: D1Database, userId: string) {
+  await db.prepare(`DELETE FROM refresh_tokens WHERE user_id = ?`).bind(userId).run()
+}
+
+/* -- OTP codes -- */
+
+export async function storeOTP(db: D1Database, email: string, codeHash: string, expiresAt: string) {
+  await db.prepare(`UPDATE otp_codes SET used = 1 WHERE email = ? AND used = 0`).bind(email).run()
+  await db.prepare(
+    `INSERT INTO otp_codes (email, code_hash, expires_at) VALUES (?, ?, ?)`
+  ).bind(email, codeHash, expiresAt).run()
+}
+
+export async function verifyOTP(db: D1Database, email: string, codeHash: string): Promise<OtpRow | null> {
+  return await db.prepare(
+    `SELECT id, expires_at, used, attempts FROM otp_codes WHERE email = ? AND code_hash = ? AND used = 0 ORDER BY created_at DESC LIMIT 1`
+  ).bind(email, codeHash).first<OtpRow>()
+}
+
+/** Count a failed verify attempt; after OTP_MAX_ATTEMPTS the code is dead. */
+export async function bumpOtpAttempts(db: D1Database, email: string) {
+  await db.prepare(
+    `UPDATE otp_codes SET attempts = attempts + 1
+     WHERE email = ? AND used = 0 AND id = (
+       SELECT id FROM otp_codes WHERE email = ? AND used = 0 ORDER BY created_at DESC LIMIT 1
+     )`
+  ).bind(email, email).run()
+  await db.prepare(
+    `UPDATE otp_codes SET used = 1 WHERE email = ? AND used = 0 AND attempts >= 5`
+  ).bind(email).run()
+}
+
+export async function markOTPUsed(db: D1Database, otpId: string) {
+  await db.prepare(`UPDATE otp_codes SET used = 1 WHERE id = ?`).bind(otpId).run()
+}
+
+/* -- API keys -- */
+
+export async function createApiKeyRow(
+  db: D1Database,
+  userId: string,
+  name: string,
+  keyHash: string,
+  permissions: string[],
+  expiresAt?: string | null,
+  appId?: string | null
+) {
+  const res = await db.prepare(
+    `INSERT INTO api_keys (user_id, name, key_hash, permissions, expires_at, app_id) VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(userId, name, keyHash, JSON.stringify(permissions), expiresAt ?? null, appId ?? null).run()
+  return res.meta?.last_row_id
+}
+
+export async function listApiKeyRows(db: D1Database, userId: string) {
+  const { results } = await db.prepare(
+    `SELECT k.id, k.name, k.permissions, k.last_used, k.created_at, k.expires_at, k.key_class,
+            k.app_id, a.name AS app_name, a.slug AS app_slug
+     FROM api_keys k LEFT JOIN apps a ON a.id = k.app_id
+     WHERE k.user_id = ? ORDER BY k.created_at DESC`
+  ).bind(userId).all()
+  return results ?? []
+}
+
+/** v3.4: insert with class + optional ciphertext (default key only). */
+export async function createApiKeyRowWithClass(
+  db: D1Database,
+  userId: string,
+  name: string,
+  keyHash: string,
+  permissions: string[],
+  keyClass: 'owner' | 'standard',
+  keyCipher?: string | null
+) {
+  await db
+    .prepare(
+      `INSERT INTO api_keys (user_id, name, key_hash, permissions, key_class, key_cipher)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .bind(userId, name, keyHash, JSON.stringify(permissions), keyClass, keyCipher ?? null)
+    .run()
+}
+
+/** The account's owner-class default key (row only). */
+export async function getDefaultKeyRow(db: D1Database, userId: string) {
+  return await db
+    .prepare(
+      `SELECT id, name, key_cipher FROM api_keys WHERE user_id = ? AND key_class = 'owner' ORDER BY created_at DESC LIMIT 1`
+    )
+    .bind(userId)
+    .first<{ id: string; name: string; key_cipher: string | null }>()
+}
+
+/** Hard delete by id (rotation / cleanup — not the ownership-scoped user path). */
+export async function deleteApiKeyRow(db: D1Database, keyId: string, userId: string) {
+  await db.prepare(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`).bind(keyId, userId).run()
+}
+
+export async function getApiKeyByHash(db: D1Database, keyHash: string): Promise<ApiKeyRow | null> {
+  return await db.prepare(`SELECT id, user_id, name, key_hash, permissions, expires_at, key_class, app_id FROM api_keys WHERE key_hash = ?`).bind(keyHash).first<ApiKeyRow>()
+}
+
+export async function updateApiKeyLastUsed(db: D1Database, keyId: string) {
+  await db.prepare(`UPDATE api_keys SET last_used = datetime('now') WHERE id = ?`).bind(keyId).run()
+}
+
+export async function revokeApiKeyRow(db: D1Database, keyId: string, userId: string) {
+  const res = await db.prepare(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`).bind(keyId, userId).run()
+  return res.meta?.changes ?? 0
+}
+
+/* -- Apps (v3.5 multi-app namespacing) -- */
+
+export type AppRow = {
+  id: string
+  owner_user_id: string
+  name: string
+  slug: string
+  description: string
+  created_at: string
+}
+
+/** URL-safe slug from an app name: "SmartClip Vault" → "smartclip-vault". */
+export function slugifyAppName(name: string): string {
+  const s = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
+  return s || 'app'
+}
+
+/**
+ * Create an app for this user. Slug collisions (same owner) get a numeric
+ * suffix (-2, -3, …) so the unique index never blocks a legitimate create.
+ */
+export async function createAppRow(db: D1Database, userId: string, name: string, description = ''): Promise<AppRow> {
+  const base = slugifyAppName(name)
+  let slug = base
+  for (let i = 2; i < 50; i++) {
+    const taken = await db.prepare(`SELECT id FROM apps WHERE owner_user_id = ? AND slug = ?`).bind(userId, slug).first()
+    if (!taken) break
+    slug = `${base}-${i}`
+  }
+  const row = await db.prepare(
+    `INSERT INTO apps (owner_user_id, name, slug, description) VALUES (?, ?, ?, ?) RETURNING id, owner_user_id, name, slug, description, created_at`
+  ).bind(userId, name, slug, description).first<AppRow>()
+  return row as AppRow
+}
+
+export async function listAppRows(db: D1Database, userId: string): Promise<AppRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, owner_user_id, name, slug, description, created_at FROM apps WHERE owner_user_id = ? ORDER BY created_at DESC`
+  ).bind(userId).all<AppRow>()
+  return results ?? []
+}
+
+/** App detail + counters (keys/items), ownership-scoped. */
+export async function getAppDetail(db: D1Database, appId: string, userId: string) {
+  const app = await db.prepare(
+    `SELECT id, owner_user_id, name, slug, description, created_at FROM apps WHERE id = ? AND owner_user_id = ?`
+  ).bind(appId, userId).first<AppRow>()
+  if (!app) return null
+  const keys = await db.prepare(
+    `SELECT COUNT(*) AS n FROM api_keys WHERE app_id = ? AND user_id = ?`
+  ).bind(appId, userId).first<{ n: number }>()
+  const items = await db.prepare(
+    `SELECT COUNT(*) AS n FROM items WHERE app_id = ?`
+  ).bind(appId).first<{ n: number }>()
+  return { ...app, key_count: keys?.n ?? 0, item_count: items?.n ?? 0 }
+}
+
+/** Ownership-scoped existence check (used by every app route). */
+export async function getAppRow(db: D1Database, appId: string, userId: string): Promise<AppRow | null> {
+  return await db.prepare(
+    `SELECT id, owner_user_id, name, slug, description, created_at FROM apps WHERE id = ? AND owner_user_id = ?`
+  ).bind(appId, userId).first<AppRow>()
+}
+
+/**
+ * Delete an app. Its keys survive (un-scoped to personal) — deleting an app
+ * must never break a live key silently. Event history is kept (audit trail).
+ */
+export async function deleteAppRow(db: D1Database, appId: string, userId: string): Promise<boolean> {
+  const app = await getAppRow(db, appId, userId)
+  if (!app) return false
+  await db.prepare(`UPDATE api_keys SET app_id = NULL WHERE app_id = ? AND user_id = ?`).bind(appId, userId).run()
+  await db.prepare(`DELETE FROM apps WHERE id = ? AND owner_user_id = ?`).bind(appId, userId).run()
+  return true
+}
+
+/* -- Items (v3.5: optional app scope) -- */
+
+export async function createItemRow(db: D1Database, name: string, appId: string | null = null) {
+  const result = await db.prepare(`INSERT INTO items (name, app_id) VALUES (?, ?)`).bind(name, appId).run()
+  return result.meta?.last_row_id
+}
+
+export async function listItemRows(db: D1Database, appId?: string | null) {
+  const q = appId
+    ? `SELECT * FROM items WHERE app_id = ? ORDER BY id DESC`
+    : `SELECT * FROM items ORDER BY id DESC`
+  const { results } = appId ? await db.prepare(q).bind(appId).all() : await db.prepare(q).all()
+  return results ?? []
+}
+
+/* -- AI conversations & memory (v3.6) -- */
+
+export type ConversationRow = {
+  id: string
+  user_id: string
+  app_id: string | null
+  title: string
+  created_at: string
+  updated_at: string
+  message_count?: number
+  last_message?: string | null
+}
+
+export async function createConversationRow(
+  db: D1Database,
+  userId: string,
+  title = 'New chat',
+  appId: string | null = null
+): Promise<ConversationRow> {
+  const row = await db.prepare(
+    `INSERT INTO ai_conversations (user_id, title, app_id) VALUES (?, ?, ?)
+     RETURNING id, user_id, app_id, title, created_at, updated_at`
+  ).bind(userId, title, appId).first<ConversationRow>()
+  return row as ConversationRow
+}
+
+/** Conversations for this user (ownership-scoped), newest activity first. */
+export async function listConversationRows(db: D1Database, userId: string): Promise<ConversationRow[]> {
+  const { results } = await db.prepare(
+    `SELECT c.id, c.user_id, c.app_id, c.title, c.created_at, c.updated_at,
+            (SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id = c.id) AS message_count,
+            (SELECT m.content FROM ai_messages m WHERE m.conversation_id = c.id
+              ORDER BY m.created_at DESC LIMIT 1) AS last_message
+     FROM ai_conversations c
+     WHERE c.user_id = ?
+     ORDER BY c.updated_at DESC`
+  ).bind(userId).all<ConversationRow>()
+  return results ?? []
+}
+
+/** Ownership-scoped conversation fetch. */
+export async function getConversationRow(db: D1Database, convId: string, userId: string): Promise<ConversationRow | null> {
+  return await db.prepare(
+    `SELECT id, user_id, app_id, title, created_at, updated_at FROM ai_conversations WHERE id = ? AND user_id = ?`
+  ).bind(convId, userId).first<ConversationRow>()
+}
+
+export async function renameConversationRow(db: D1Database, convId: string, userId: string, title: string) {
+  await db.prepare(
+    `UPDATE ai_conversations SET title = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?`
+  ).bind(title, convId, userId).run()
+}
+
+/** Delete a conversation and its messages (owner-only). */
+export async function deleteConversationRow(db: D1Database, convId: string, userId: string): Promise<boolean> {
+  const conv = await getConversationRow(db, convId, userId)
+  if (!conv) return false
+  await db.prepare(`DELETE FROM ai_messages WHERE conversation_id = ? AND user_id = ?`).bind(convId, userId).run()
+  await db.prepare(`DELETE FROM ai_conversations WHERE id = ? AND user_id = ?`).bind(convId, userId).run()
+  return true
+}
+
+/** Most recent messages in a conversation (returned oldest-first for the model). */
+export async function listMessageRows(db: D1Database, convId: string, userId: string, limit = 50): Promise<AiMessageRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, conversation_id, user_id, role, content, model, prompt_tokens, completion_tokens, created_at
+     FROM ai_messages WHERE conversation_id = ? AND user_id = ?
+     ORDER BY created_at DESC LIMIT ?`
+  ).bind(convId, userId, limit).all<AiMessageRow>()
+  return (results ?? []).reverse() // oldest first
+}
+
+export type AiMessageRow = {
+  id: string
+  conversation_id: string
+  user_id: string
+  role: string
+  content: string
+  model: string | null
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  created_at: string
+}
+
+export async function insertMessageRow(
+  db: D1Database,
+  convId: string,
+  userId: string,
+  role: 'user' | 'assistant' | 'system',
+  content: string,
+  model?: string | null,
+  tokens?: { prompt_tokens?: number; completion_tokens?: number } | null
+) {
+  await db.prepare(
+    `INSERT INTO ai_messages (conversation_id, user_id, role, content, model, prompt_tokens, completion_tokens)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(convId, userId, role, content, model ?? null, tokens?.prompt_tokens ?? null, tokens?.completion_tokens ?? null).run()
+  await db.prepare(`UPDATE ai_conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ?`).bind(convId, userId).run()
+}
+
+export type MemoryRow = {
+  id: string
+  user_id: string
+  content: string
+  source_conversation_id: string | null
+  auto: number
+  created_at: string
+}
+
+export const MAX_MEMORIES_PER_USER = 200
+
+/** Facts about this user, newest first (injected into chat context). */
+export async function listMemoryRows(db: D1Database, userId: string, limit = MAX_MEMORIES_PER_USER): Promise<MemoryRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, user_id, content, source_conversation_id, auto, created_at
+     FROM ai_memories WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`
+  ).bind(userId, limit).all<MemoryRow>()
+  return results ?? []
+}
+
+export async function insertMemoryRow(
+  db: D1Database,
+  userId: string,
+  content: string,
+  convId: string | null = null,
+  auto = false
+): Promise<MemoryRow | null> {
+  const text = String(content).trim()
+  if (!text || text.length > 500) return null
+  // No exact duplicates
+  const dup = await db.prepare(`SELECT id FROM ai_memories WHERE user_id = ? AND content = ?`).bind(userId, text).first()
+  if (dup) return null
+  const row = await db.prepare(
+    `INSERT INTO ai_memories (user_id, content, source_conversation_id, auto) VALUES (?, ?, ?, ?)
+     RETURNING id, user_id, content, source_conversation_id, auto, created_at`
+  ).bind(userId, text, convId, auto ? 1 : 0).first<MemoryRow>()
+  // Cap: trim oldest beyond MAX_MEMORIES_PER_USER so the table (and every
+  // chat's context) stays bounded.
+  await db.prepare(
+    `DELETE FROM ai_memories WHERE id IN (
+       SELECT id FROM ai_memories WHERE user_id = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?
+     )`
+  ).bind(userId, MAX_MEMORIES_PER_USER).run()
+  return row ?? null
+}
+
+export async function deleteMemoryRow(db: D1Database, memId: string, userId: string): Promise<boolean> {
+  const res = await db.prepare(`DELETE FROM ai_memories WHERE id = ? AND user_id = ?`).bind(memId, userId).run()
+  return (res.meta?.changes ?? 0) > 0
+}
+
+/* -- Webhooks (v3.7) -- */
+
+export type WebhookRow = {
+  id: string
+  user_id: string
+  url: string
+  secret: string
+  events: string
+  active: number
+  description: string
+  created_at: string
+}
+
+/** Secrets never fall out of the list endpoint — routes mask them. */
+export async function listWebhookRows(db: D1Database, userId: string): Promise<WebhookRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, user_id, url, secret, events, active, description, created_at FROM webhooks WHERE user_id = ? ORDER BY created_at DESC`
+  ).bind(userId).all<WebhookRow>()
+  return results ?? []
+}
+
+/** Includes the real secret (registration response + signing only). */
+export async function getWebhookRow(db: D1Database, id: string, userId: string): Promise<WebhookRow | null> {
+  return await db.prepare(
+    `SELECT id, user_id, url, secret, events, active, description, created_at FROM webhooks WHERE id = ? AND user_id = ?`
+  ).bind(id, userId).first<WebhookRow>()
+}
+
+export async function createWebhookRow(
+  db: D1Database, userId: string, url: string, secret: string, events: string[], description = ''
+): Promise<WebhookRow> {
+  const row = await db.prepare(
+    `INSERT INTO webhooks (user_id, url, secret, events, description) VALUES (?, ?, ?, ?, ?)
+     RETURNING id, user_id, url, secret, events, active, description, created_at`
+  ).bind(userId, url, secret, JSON.stringify(events), description).first<WebhookRow>()
+  return row as WebhookRow
+}
+
+export async function updateWebhookRow(
+  db: D1Database, id: string, userId: string,
+  patch: { url?: string; events?: string[]; active?: boolean; description?: string }
+) {
+  const sets: string[] = []
+  const values: unknown[] = []
+  if (patch.url !== undefined) { sets.push('url = ?'); values.push(patch.url) }
+  if (patch.events !== undefined) { sets.push('events = ?'); values.push(JSON.stringify(patch.events)) }
+  if (patch.active !== undefined) { sets.push('active = ?'); values.push(patch.active ? 1 : 0) }
+  if (patch.description !== undefined) { sets.push('description = ?'); values.push(patch.description) }
+  if (!sets.length) return
+  values.push(id, userId)
+  await db.prepare(`UPDATE webhooks SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).bind(...(values as [string])).run()
+}
+
+/** Delete a webhook and its pending deliveries (delivered history is kept). */
+export async function deleteWebhookRow(db: D1Database, id: string, userId: string): Promise<boolean> {
+  const row = await getWebhookRow(db, id, userId)
+  if (!row) return false
+  await db.prepare(`DELETE FROM webhook_deliveries WHERE webhook_id = ? AND status IN ('pending', 'failed')`).bind(id).run()
+  await db.prepare(`DELETE FROM webhooks WHERE id = ? AND user_id = ?`).bind(id, userId).run()
+  return true
+}
+
+export type WebhookDeliveryRow = {
+  id: string
+  webhook_id: string
+  event_type: string
+  body: string
+  signature: string
+  status: string
+  attempts: number
+  response_code: number | null
+  last_error: string | null
+  next_retry_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export async function listDeliveryRows(db: D1Database, webhookId: string, limit = 50): Promise<WebhookDeliveryRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, webhook_id, event_type, body, signature, status, attempts, response_code, last_error, next_retry_at, created_at, updated_at
+     FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC LIMIT ?`
+  ).bind(webhookId, limit).all<WebhookDeliveryRow>()
+  return results ?? []
+}
+
+/** All active subscriptions of this user (used by the cron scan). */
+export async function webhooksForUser(db: D1Database, userId: string): Promise<WebhookRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, user_id, url, secret, events, active, description, created_at
+     FROM webhooks WHERE user_id = ? AND active = 1`
+  ).bind(userId).all<WebhookRow>()
+  return results ?? []
+}
+
+/* -- Test inbox (v3.8) — the built-in signed receiver -- */
+
+export type InboxRow = {
+  id: string
+  webhook_id: string | null
+  event_type: string
+  body: string
+  signature: string | null
+  verified: number
+  receive_note: string | null
+  created_at: string
+}
+
+/** Create the inbox table (called once per isolate like the other bootstraps). */
+export async function createInboxTable(db: D1Database) {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS webhook_inbox (
+      id           TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      webhook_id   TEXT,
+      event_type   TEXT NOT NULL,
+      body         TEXT NOT NULL,
+      signature    TEXT,
+      verified     INTEGER NOT NULL DEFAULT 0,
+      receive_note TEXT,
+      created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_wh_inbox_user ON webhook_inbox(webhook_id, created_at)`).run()
+}
+
+/** Ownership-scoped inbox fetch (joins through the webhook owner). */
+export async function webhookByIdAny(db: D1Database, id: string): Promise<WebhookRow | null> {
+  return await db.prepare(
+    `SELECT id, user_id, url, secret, events, active, description, created_at FROM webhooks WHERE id = ?`
+  ).bind(id).first<WebhookRow>()
+}
+
+export async function insertInboxRow(
+  db: D1Database,
+  webhookId: string | null,
+  eventType: string,
+  body: string,
+  signature: string | null,
+  verified: boolean,
+  note: string | null,
+) {
+  await db.prepare(
+    `INSERT INTO webhook_inbox (webhook_id, event_type, body, signature, verified, receive_note)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(webhookId, eventType, body, signature, verified ? 1 : 0, note).run()
+}
+
+/** Recent inbox rows for this user's webhooks (ownership-scoped through the join). */
+export async function listInboxRows(db: D1Database, userId: string, limit = 30) {
+  const { results } = await db.prepare(
+    `SELECT i.id, i.webhook_id, i.event_type, i.body, i.signature, i.verified, i.receive_note, i.created_at
+     FROM webhook_inbox i
+     JOIN webhooks w ON w.id = i.webhook_id
+     WHERE w.user_id = ?
+     ORDER BY i.created_at DESC LIMIT ?`
+  ).bind(userId, limit).all<InboxRow>()
+  return results ?? []
+}
+
+export async function clearInboxRows(db: D1Database, userId: string): Promise<number> {
+  const res = await db.prepare(
+    `DELETE FROM webhook_inbox WHERE webhook_id IN (SELECT id FROM webhooks WHERE user_id = ?)`
+  ).bind(userId).run()
+  return res.meta?.changes ?? 0
+}
+
+/** Newest-first page of the raw event log after a seq (cron scan; no audience filter). */
+export async function listEventRowsSince(db: D1Database, since: number, limit: number) {
+  const { results } = await db.prepare(
+    `SELECT seq, id, type, user_id, actor, payload, created_at
+     FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?`
+  ).bind(since, limit).all<{ seq: number; id: string; type: string; user_id: string | null; actor: string; payload: string; created_at: string }>()
+  return results ?? []
+}
+
+export async function enqueueDeliveryRow(
+  db: D1Database, webhookId: string, type: string, body: string, signature: string, retryAt: string
+) {
+  await db.prepare(
+    `INSERT INTO webhook_deliveries (webhook_id, event_type, body, signature, next_retry_at) VALUES (?, ?, ?, ?, ?)`
+  ).bind(webhookId, type, body, signature, retryAt).run()
+}
+
+/** Deliveries due for (re)delivery. Dead-lettered rows (attempts >= max) are excluded.
+ *  Joins the webhook url/secret — the delivery job POSTs them, routes never see them. */
+export async function dueDeliveryRows(db: D1Database, nowIso: string, limit: number) {
+  const { results } = await db.prepare(
+    `SELECT d.id, d.webhook_id, d.event_type, d.body, d.signature, d.status, d.attempts, d.response_code, d.last_error, d.next_retry_at, d.created_at, d.updated_at, w.url, w.secret
+     FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id
+     WHERE d.status = 'pending' AND d.next_retry_at <= ? AND d.attempts < ?
+     ORDER BY d.created_at ASC LIMIT ?`
+  ).bind(nowIso, MAX_DELIVERY_ATTEMPTS, limit).all<(WebhookDeliveryRow & { url: string; secret: string })>()
+  return results ?? []
+}
+
+export const MAX_DELIVERY_ATTEMPTS = 8
+
+export async function markDeliveryResult(
+  db: D1Database,
+  id: string,
+  ok: boolean,
+  opts: { responseCode?: number | null; error?: string | null; attempts: number }
+) {
+  const backoffSeconds = Math.min(60 * Math.pow(2, opts.attempts), 3600) // 2m, 4m, … cap 1h
+  const nextRetry = new Date(Date.now() + backoffSeconds * 1000).toISOString()
+  if (ok) {
+    await db.prepare(
+      `UPDATE webhook_deliveries SET status = 'delivered', response_code = ?, last_error = NULL, attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?`
+    ).bind(opts.responseCode ?? null, id).run()
+  } else {
+    await db.prepare(
+      `UPDATE webhook_deliveries
+       SET status = CASE WHEN attempts + 1 >= ? THEN 'dead' ELSE 'pending' END,
+           attempts = attempts + 1,
+           response_code = ?,
+           last_error = ?,
+           next_retry_at = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).bind(MAX_DELIVERY_ATTEMPTS, opts.responseCode ?? null, (opts.error ?? 'unknown error').slice(0, 500), nextRetry, id).run()
+  }
+}
+
+/* -- sync_state watermark (v3.7 webhook outbox) -- */
+export async function getSyncState(db: D1Database, key: string, fallback = ''): Promise<string> {
+  const row = await db.prepare(`SELECT value FROM sync_state WHERE key = ?`).bind(key).first<{ value: string }>()
+  return row?.value ?? fallback
+}
+
+export async function setSyncState(db: D1Database, key: string, value: string) {
+  await db.prepare(
+    `INSERT INTO sync_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+  ).bind(key, value).run()
+}
+
+/* -- Housekeeping (scheduled cleanup) -- */
+
+export async function pruneOldData(db: D1Database, logRetentionDays = 30) {
+  const logResult = await db.prepare(
+    `DELETE FROM api_logs WHERE created_at < datetime('now', ?)`
+  ).bind(`-${logRetentionDays} days`).run()
+
+  const nowMs = Date.now()
+  const rateResult = await db.prepare(
+    `DELETE FROM rate_limits WHERE window_start < ?`
+  ).bind(nowMs - 24 * 60 * 60 * 1000).run()
+
+  const otpResult = await db.prepare(
+    `DELETE FROM otp_codes WHERE created_at < datetime('now', '-1 day')`
+  ).run()
+
+  // Events are transient (14d retention) - old rows are already-synced state
+  const eventResult = await db.prepare(
+    `DELETE FROM events WHERE created_at < datetime('now', '-14 days')`
+  ).run()
+
+  return {
+    api_logs_deleted: logResult.meta?.changes ?? 0,
+    rate_limits_deleted: rateResult.meta?.changes ?? 0,
+    otp_codes_deleted: otpResult.meta?.changes ?? 0,
+    events_deleted: eventResult.meta?.changes ?? 0,
+  }
+}
+
+/* -- Request log -- */
+
+export async function logRequest(db: D1Database, endpoint: string, method: string, ip: string, status: number, userId?: string, apiKeyId?: string) {
+  try {
+    await db.prepare(
+      `INSERT INTO api_logs (endpoint, method, ip, user_id, api_key_id, status) VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(endpoint, method, ip, userId ?? null, apiKeyId ?? null, status).run()
+  } catch {
+    // Logging should never break the request
+  }
+}

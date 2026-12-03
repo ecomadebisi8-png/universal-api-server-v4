@@ -1,0 +1,39 @@
+v3.4 live test results
+======================
+Run: 2026-11-30 (Africa/Lagos)
+Base: https://universal-api-server-v3.ecomadebisi8-94e.workers.dev
+Deployed by: Temiloluwa (wrangler deploy, version d73bd4cd-2863-426d-a97b-99a38da9988f)
+Suite: tests/test-v3.4.mjs
+
+21/21 passed, 0 failed
+
+✅ health version 3.4.0 — 3.4.0
+✅ register returns default key — sk_live_…
+✅ login returns the same default key — matches register
+✅ default key authenticates (X-API-Key) — status 200
+✅ jwt still works — status 200
+✅ key list marks the owner-class key — owner
+✅ owner-class key refuses DELETE (403) — status 403
+✅ default key info route — status 200
+✅ rotate issues a new key — sk_live_…
+✅ rotated key works, old key 401s — old=401 new=200
+✅ AI models catalog reachable — 5 models + finetune uas-default
+✅ quota shows owner budget for the default key — used 0 tok
+✅ AI chat answers via default key — live completion returned
+✅ AI chat works with JWT only — status 200
+✅ AI chat without auth -> 401 — status 401
+✅ AI chat with bad body -> 400 — status 400
+✅ quota increases after chat — 0 -> N (increments per call)
+✅ AI embed returns vectors — status 200, count 2
+✅ OpenAI-compat returns choices[0].message — live completion returned
+✅ OpenAI-compat reports usage — tokens reported
+✅ db item create still works — status 201
+
+Notes
+-----
+- Root cause found late: the events app mounts at /api/v1 with authOrApiKey
+  on '*', so mounting it before /api/v1/ai 401'd the public model catalog.
+  Fixed by ordering specific prefixes (ai, /v1, api-keys-default) before the
+  events catch-all in src/index.ts.
+- D1 read-after-write lag (~1s) means a freshly rotated key needs a short
+  poll before it authenticates; the suite retries accordingly.

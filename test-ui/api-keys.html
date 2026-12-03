@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>API Keys — Universal API Server v4</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="api-keys.html">
+<div class="shell">
+
+  <section class="hero">
+    <h1>API <span class="grad">keys</span></h1>
+    <p>Service-to-service credentials. The plaintext key is shown exactly once at creation — only its SHA-256 hash lives in D1. Every account owns one <strong>default key</strong> (owner class, biggest AI budget); v3.5 keys can also be <strong>scoped to an app</strong>.</p>
+  </section>
+
+  <div class="card">
+    <div class="card-title">🔑 Your default key <span class="pill" style="color:var(--cyan)">OWNER CLASS</span></div>
+    <div class="card-desc">Minted at signup, re-loaded on every login. read / write / admin permissions, the largest daily AI budget. This is the key that talks to the AI endpoints.</div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="btn ghost" onclick="toggleRevealDefault()" id="dk-reveal-btn">Reveal</button>
+      <button class="btn ghost" onclick="copyDefaultKey()">Copy</button>
+      <button class="btn" onclick="useDefaultKey()">Use as active key</button>
+      <button class="btn ghost" onclick="rotateDefaultKey()">Rotate</button>
+      <a class="btn ghost" href="ai.html">Open the AI playground →</a>
+    </div>
+    <div class="mono" id="dk-value" style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--card);word-break:break-all;font-size:13px;color:var(--muted)">sk_live_••••••••••••••••••••••••••••••••</div>
+    <div class="hint" id="dk-note">Captured from your last login/register. The server only ever returns this plaintext at login, register, verify-otp and rotate.</div>
+  </div>
+
+  <div class="grid two">
+    <div class="card">
+      <div class="card-title">✨ Create a key</div>
+      <div class="card-desc">POST /api/v1/auth/api-keys — write methods require read+write (or admin) permissions.</div>
+      <div class="field"><label>Name</label><input class="input" id="ky-name" placeholder="my-service-key"></div>
+      <div class="field"><label>Permissions (comma-separated: read, write, admin)</label><input class="input" id="ky-perms" value="read,write"></div>
+      <div class="field"><label>App scope (optional)</label><select class="input" id="ky-app"><option value="">— personal (not app-scoped) —</option></select></div>
+      <div class="field"><label>Expires in days (1–365, optional)</label><input class="input" id="ky-expiry" placeholder="30"></div>
+      <div class="row">
+        <button class="btn primary" onclick="createKey()">Create key</button>
+        <button class="btn ghost" onclick="prefillReadonly()">Read-only preset</button>
+      </div>
+      <div class="hint">The new key is auto-saved into this browser session for X-API-Key calls. Save it somewhere safe too — it cannot be recovered.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">📋 Your keys</div>
+      <div class="card-desc">GET /api/v1/auth/api-keys — metadata only. Hashes never leave the database.</div>
+      <button class="btn primary" onclick="listKeys()">List keys</button>
+      <div class="record-grid" id="keys-grid"><div class="console-empty">// list keys to see the cards</div></div>
+      <div class="divider"></div>
+      <div class="field"><label>Active key in this browser (X-API-Key)</label><input class="input" id="ky-active" placeholder="sk_live_…"></div>
+      <div class="row">
+        <button class="btn" onclick="saveActiveKey()">Set active</button>
+        <button class="btn ghost" onclick="clearActiveKey()">Clear</button>
+      </div>
+      <div class="divider"></div>
+      <div class="field"><label>Revoke by ID</label><input class="input" id="ky-revoke" placeholder="key id"></div>
+      <button class="btn danger" onclick="revokeKey()">Revoke key</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🧪 Permission playground</div>
+      <div class="card-desc">Watch the API key rules bite: read-only key on a write endpoint → 403.</div>
+      <div class="endpoint">
+        <span class="chip get">GET</span><span class="path">/api/v1/project-alpha</span>
+        <span class="desc">using active key</span><span class="grow"></span>
+        <button class="btn small" onclick="hitKey('GET','/api/v1/project-alpha')">Send</button>
+      </div>
+      <div class="endpoint">
+        <span class="chip post">POST</span><span class="path">/api/v1/project-alpha/items</span>
+        <span class="desc">read-only key → 403</span><span class="grow"></span>
+        <button class="btn small" onclick="hitKey('POST','/api/v1/project-alpha/items', {name:'from-test-ui'})">Send</button>
+      </div>
+      <div class="endpoint">
+        <span class="chip get">GET</span><span class="path">/api/v1/project-alpha</span>
+        <span class="desc">using session JWT instead</span><span class="grow"></span>
+        <button class="btn small" onclick="hitJwt('GET','/api/v1/project-alpha')">Send</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🗺️ Endpoint map</div>
+      <div class="endpoint-terms">
+        <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/auth/api-keys</span><span class="grow"></span><span class="pill">list (masked)</span></div>
+        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/api-keys</span><span class="grow"></span><span class="pill green">create · optional app_id</span></div>
+        <div class="endpoint"><span class="chip delete">DEL</span><span class="path">/api/v1/auth/api-keys/:id</span><span class="grow"></span><span class="pill red">revoke</span></div>
+        <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/auth/api-keys/default</span><span class="grow"></span><span class="pill">default key info</span></div>
+        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/api-keys/default/rotate</span><span class="grow"></span><span class="pill green">re-issue, old dies</span></div>
+        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/apps/:id/keys</span><span class="grow"></span><span class="pill green">app-scoped key (v3.5)</span></div>
+      </div>
+      <div class="hint">Key management requires a valid user JWT. Apps live on the <a href="apps.html">Apps page</a>.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">📡 Response console</div>
+    <div class="console">
+      <div class="console-head"><span>live</span><span style="flex:1"></span>
+        <button class="btn small ghost" onclick="clearConsole()">clear</button>
+      </div>
+      <div class="console-body" id="console"><div class="console-empty">// responses appear here</div></div>
+    </div>
+  </div>
+
+</div>
+<script src="assets/app.js"></script>
+<script>
+  function clearConsole() { document.getElementById('console').innerHTML = '<div class="console-empty">// responses appear here</div>' }
+  const g = (id) => document.getElementById(id).value.trim()
+  let dkRevealed = false
+  const MASK = 'sk_live_••••••••••••••••••••••••••••••••'
+
+  /* -- default key card -- */
+  function renderDefaultKey() {
+    const el = document.getElementById('dk-value')
+    if (!Store.defaultKey) {
+      el.textContent = MASK
+      el.style.color = 'var(--muted)'
+      document.getElementById('dk-note').textContent = 'No default key captured in this browser yet. Log in on the Auth page (it returns the key), then it appears here.'
+      return
+    }
+    el.textContent = dkRevealed ? Store.defaultKey : MASK
+    el.style.color = dkRevealed ? 'var(--cyan)' : 'var(--muted)'
+    document.getElementById('dk-note').textContent = 'Captured from your last login/register. The server only ever returns this plaintext at login, register, verify-otp and rotate — rotate issues a new one (the old dies instantly).'
+  }
+  function toggleRevealDefault() {
+    if (!Store.defaultKey) return toast('err', 'Nothing to reveal', 'Log in first — login returns the default key plaintext')
+    dkRevealed = !dkRevealed
+    document.getElementById('dk-reveal-btn').textContent = dkRevealed ? 'Hide' : 'Reveal'
+    renderDefaultKey()
+  }
+  function copyDefaultKey() {
+    if (!Store.defaultKey) return toast('err', 'No default key', 'Log in first so the browser can capture it')
+    copyValue(Store.defaultKey, 'Default key')
+  }
+  function useDefaultKey() {
+    if (!Store.defaultKey) return toast('err', 'No default key', 'Log in first so the browser can capture it')
+    Store.apiKey = Store.defaultKey
+    document.getElementById('ky-active').value = Store.defaultKey
+    toast('ok', 'Default key activated', 'X-API-Key calls will use it')
+  }
+  async function rotateDefaultKey() {
+    if (!Store.token) return toast('err', 'No session', 'Login on the Auth page first')
+    if (!confirm('Rotate the default key? The current plaintext stops working immediately everywhere.')) return
+    const r = await api('POST', '/api/v1/auth/api-keys/default/rotate')
+    consoleLog('console', 'POST', '/api/v1/auth/api-keys/default/rotate', r)
+    if (r.status === 200 && r.data?.key) {
+      Store.defaultKey = r.data.key
+      Store.apiKey = r.data.key
+      dkRevealed = true
+      document.getElementById('dk-reveal-btn').textContent = 'Hide'
+      document.getElementById('ky-active').value = r.data.key
+      renderDefaultKey()
+      toast('ok', 'Rotated', 'New default key captured into this browser')
+    }
+  }
+  async function loadDefaultKeyInfo() {
+    const r = await api('GET', '/api/v1/auth/api-keys/default')
+    consoleLog('console', 'GET', '/api/v1/auth/api-keys/default', r)
+  }
+
+  async function loadAppOptions() {
+    const r = await api('GET', '/api/v1/apps')
+    const sel = document.getElementById('ky-app')
+    const apps = r.data?.apps || []
+    // App names are escaped with esc() before touching innerHTML
+    sel.innerHTML = '<option value="">— personal (not app-scoped) —</option>' +
+      apps.map((a) => `<option value="${esc(a.id)}">${esc(a.name)} · ${esc(a.slug)}</option>`).join('')
+    return apps
+  }
+
+  async function createKey() {
+    const name = g('ky-name')
+    const perms = g('ky-perms').split(',').map(s => s.trim()).filter(Boolean)
+    const expiry = g('ky-expiry')
+    const appId = document.getElementById('ky-app').value
+    const body = { name: name || (appId ? 'app-key' : 'unnamed-key'), permissions: perms }
+    if (expiry) body.expires_in_days = parseInt(expiry, 10)
+    if (appId) body.app_id = appId
+    const r = await api('POST', '/api/v1/auth/api-keys', body)
+    consoleLog('console', 'POST', '/api/v1/auth/api-keys', r)
+    if (r.data?.key) {
+      Store.apiKey = r.data.key
+      document.getElementById('ky-active').value = r.data.key
+      toast('ok', appId ? 'App key created & activated' : 'Key created & activated', 'Copied into the active key field below')
+      listKeys()
+    }
+  }
+  function prefillReadonly() {
+    document.getElementById('ky-name').value = 'readonly-key'
+    document.getElementById('ky-perms').value = 'read'
+    toast('ok', 'Read-only preset', 'Now create it and try a POST in the playground')
+  }
+  async function listKeys() {
+    const r = await api('GET', '/api/v1/auth/api-keys')
+    consoleLog('console', 'GET', '/api/v1/auth/api-keys', r)
+    const rows = r.data && (r.data.keys || r.data)
+    renderCards('keys-grid', Array.isArray(rows) ? rows : [], [
+      { label: 'name', get: (k) => k.name || 'unnamed-key' },
+      { label: 'class', get: (k) => k.key_class === 'owner' ? 'OWNER (default)' : 'standard', color: (k) => k.key_class === 'owner' ? 'var(--cyan)' : 'var(--muted)' },
+      { label: 'app', get: (k) => k.app_name ? `${k.app_name} · ${k.app_slug || ''}` : 'personal', color: (k) => k.app_name ? 'var(--green)' : 'var(--muted)' },
+      { label: 'permissions', get: (k) => Array.isArray(k.permissions) ? k.permissions.join(', ') : (k.permissions || '—') },
+      { label: 'created', get: (k) => fmtK(k.created_at) },
+      { label: 'expires', get: (k) => fmtK(k.expires_at) },
+      { label: 'key id (copy)', key: 'id', mono: true, copy: true },
+    ])
+  }
+  /** Short, readable timestamp: 20 Nov 2026, 07:22 */
+  function fmtK(ts) {
+    if (!ts) return 'never'
+    const d = new Date(ts)
+    if (isNaN(d)) return String(ts)
+    const day = String(d.getDate()).padStart(2, '0')
+    const mon = d.toLocaleString('en', { month: 'short' })
+    const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    return `${day} ${mon} ${d.getFullYear()}, ${time}`
+  }
+  function saveActiveKey() {
+    Store.apiKey = g('ky-active')
+    toast(Store.apiKey ? 'ok' : 'err', Store.apiKey ? 'Active key set' : 'Cleared', Store.apiKey ? 'X-API-Key calls will use it' : '')
+  }
+  function clearActiveKey() {
+    Store.apiKey = ''
+    document.getElementById('ky-active').value = ''
+    toast('ok', 'Active key cleared', '')
+  }
+  async function revokeKey() {
+    const id = g('ky-revoke')
+    if (!id) return toast('err', 'No key id', 'Paste a key id to revoke')
+    const r = await api('DELETE', `/api/v1/auth/api-keys/${id}`)
+    consoleLog('console', 'DELETE', '/api/v1/auth/api-keys/' + id, r)
+    if (r.status === 200) { toast('ok', 'Revoked', id); listKeys() }
+  }
+  async function hitKey(method, path, body) {
+    const r = await api(method, path, body, { useApiKey: true })
+    consoleLog('console', method, path + ' (API key)', r)
+  }
+  async function hitJwt(method, path) {
+    const r = await api(method, path)
+    consoleLog('console', method, path + ' (JWT)', r)
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    setTimeout(() => {
+      if (Store.apiKey) document.getElementById('ky-active').value = Store.apiKey
+      renderDefaultKey()
+      if (Store.token) loadAppOptions()
+    }, 50)
+  })
+</script>
+</body>
+</html>

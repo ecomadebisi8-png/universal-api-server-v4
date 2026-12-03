@@ -1,0 +1,71 @@
+
+=== Universal API Server v3.7 — live tests against https://universal-api-server-v3.ecomadebisi8-94e.workers.dev ===
+
+— health & version
+  ✅ health 200
+  ✅ version is 3.7.0+ (>=3.8 keeps passing this suite)
+  ✅ register 201 + token
+— subscriptions
+  ✅ event catalog 200 (item.created present)
+  ✅ event catalog is public (harmless info, like /ai/models)
+  ✅ webhook list without JWT → 401
+  ✅ plain http url rejected 400
+  ✅ empty events rejected 400
+  ✅ unknown event rejected 400 + catalog offered
+  ✅ no JWT → 401
+  ✅ register webhook 201
+  ✅ secret returned once (whsec_…)
+  ✅ warning says save the secret
+  ✅ verify hint present
+  ✅ list masks the secret
+  ✅ list keeps events
+  ✅ test POST reaches the endpoint
+  ✅ test reports http_status
+  ℹ️  test endpoint result: 502 http=404 err=none
+  ✅ another user cannot see the webhook → 404
+  ✅ another user cannot modify → 404
+— outbox (cron scans every minute)
+  ✅ item.created event fired (201)
+  ✅ delivery row enqueued + attempted from the live event bus
+  ✅ delivery body is JSON with payload
+  ✅ HMAC signature header stored on the delivery
+  ✅ signature verifies against the secret (recomputed locally)
+  ✅ cron attempted delivery (attempts ≥ 1)
+  ℹ️  delivery status=pending attempts=1 code=404 err=HTTP 404
+— update + delete
+  ✅ PATCH 200
+  ✅ empty PATCH rejected 400
+  ✅ renamed description sticks
+  ✅ DELETE 200
+  ✅ gone after delete → 404
+  ✅ delete again → 404
+— mount-order regressions
+  ✅ public AI catalog still public → 200
+  ✅ AI module map still public → 200
+— OpenAPI docs (v3.8)
+  ✅ /openapi.json public → 200
+  ✅ spec is OpenAPI 3.1
+  ✅ spec has a servers entry for production
+  ✅ spec covers 40+ paths
+  ✅ spec documents /
+  ✅ spec documents /api/v1/auth/register
+  ✅ spec documents /api/v1/auth/login
+  ✅ spec documents /api/v1/apps
+  ✅ spec documents /api/v1/db/items
+  ✅ spec documents /api/v1/ai/chat
+  ✅ spec documents /api/v1/ai/conversations
+  ✅ spec documents /api/v1/ai/memory
+  ✅ spec documents /api/v1/{app}/events
+  ✅ spec documents /api/v1/webhooks
+  ✅ spec documents /api/v1/webhooks/{id}/deliveries
+  ✅ spec documents /v1/chat/completions
+  ✅ spec documents /api/v1/profile
+  ✅ spec documents /api/v1/admin/stats
+  ✅ spec declares bearerAuth + apiKeyAuth security schemes
+  ✅ spec tags all 10 modules
+  ✅ auth schema requires email+password
+  ✅ /docs serves Swagger UI shell → 200 HTML
+  ✅ /docs HTML references swagger-ui
+  ✅ /docs HTML points at /openapi.json
+
+=== RESULTS: 58 passed, 0 failed ===
