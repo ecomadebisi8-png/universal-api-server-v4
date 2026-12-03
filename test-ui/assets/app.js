@@ -4,7 +4,7 @@
    toasts, JSON syntax highlighting. Injected on every page.
    ============================================================ */
 
-const API_DEFAULT = 'https://universal-api-server-v3.ecomadebisi8-94e.workers.dev'
+const API_DEFAULT = 'https://universal-api-server-v4.ecomadebisi8-94e.workers.dev'
 
 const Store = {
   get base() { return localStorage.getItem('uas_base') || API_DEFAULT },
