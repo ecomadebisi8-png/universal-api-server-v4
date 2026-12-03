@@ -194,15 +194,19 @@ Still unplaced backlog ideas:
 
 ## PART G: fork definition of done (checklist)
 
-- [ ] `universal-api-server-v4` folder exists, git init, `.wrangler` state wiped
-- [ ] `wrangler.toml`: name `universal-api-server-v4`, database `universal-api-db-v4` + new id
-- [ ] version 4.0.0 in `src/version.ts` + `package.json`
-- [ ] CHANGELOG `[4.0.0]` entry: fork, fresh DB, no data migration
-- [ ] secrets set on the new worker (JWT_SECRET fresh, B2 keys re-used)
-- [ ] ADMIN_EMAILS set on the new worker (both owner emails)
-- [ ] first deploy green, schema self-created, owner account registered
-- [ ] `tests/test-v4.mjs` smoke suite green against the live v4 worker
-- [ ] repo `universal-api-server-v4` created (private), pushed, tag `v4.0.0`
-- [ ] GitHub Pages on for the test UI, API base updated to the v4 worker URL
-- [ ] milestone email sent
-- [ ] v3 worker still live, sunset date noted in CHANGELOG
+All done 2026-12-03 except B2 keys (values only the user has).
+
+- [x] `universal-api-server-v4` folder exists, git init, `.wrangler` state wiped
+- [x] `wrangler.toml`: name `universal-api-server-v4`, database `universal-api-db-v4` + new id
+- [x] version 4.0.0 in `src/version.ts` + `package.json`
+- [x] CHANGELOG `[4.0.0]` entry: fork, fresh DB, no data migration
+- [x] secrets: JWT_SECRET fresh (generated on the new worker); **B2 keys still pending user values** — `wrangler secret put B2_KEY_ID / B2_APP_KEY / B2_BUCKET / B2_ENDPOINT / B2_REGION` on universal-api-server-v4 (avatar upload 503s until then, everything else live)
+- [x] ADMIN_EMAILS set on the new worker (both owner emails, carried in `[vars]`)
+- [x] first deploy green, schema self-created, owner account registered (ecomadebisi8@gmail.com, password set, reported in chat)
+- [x] `tests/test-v4.mjs` smoke suite green against the live v4 worker — 34/34
+- [x] repo `universal-api-server-v4` created, pushed, tag `v4.0.0` — PUBLIC, not private: GitHub Pages requires public on the current plan (same as v3.1/v3.3)
+- [x] GitHub Pages on for the test UI (https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html), API base updated to the v4 worker URL
+- [x] milestone email sent
+- [x] v3 worker still live, sunset date noted in CHANGELOG
+
+Owner login on v4: ecomadebisi8@gmail.com / password given in chat at fork time (change it from the test UI, v4 has /auth/change-password).

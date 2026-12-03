@@ -7,7 +7,7 @@
 **v4.0.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
-Test UI: **[Webhooks console](https://ecomadebisi8-png.github.io/universal-api-server-v3.1/test-ui/webhooks.html)**
+Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile)
 Maintained for Temiloluwa — this file is the single source of truth for the server.
 Updated with every release. Newest details always in [CHANGELOG.md](./CHANGELOG.md).
 
