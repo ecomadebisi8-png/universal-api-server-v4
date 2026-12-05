@@ -131,6 +131,32 @@ async function main() {
   const docsHtml = await docsRes.text().catch(() => '')
   ok('/docs serves Swagger UI', docsRes.status === 200 && docsHtml.includes('swagger-ui') && docsHtml.includes('/openapi.json'))
 
+  /* -- 10. avatar storage (B2 on universal-api-avatarsv4) -- */
+  console.log('— avatar storage')
+  r = await req('GET', '/api/v1/profile/me', { token })
+  ok('profile/me 200', r.status === 200, `got ${r.status}`)
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  const upRes = await fetch(BASE + '/api/v1/profile/avatar/upload', {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'image/png', 'Content-Length': String(pngBytes.length) },
+    body: pngBytes,
+  })
+  const upData = await upRes.json().catch(() => ({}))
+  ok('avatar one-call upload 200 (B2 keys live)', upRes.status === 200 && typeof upData.avatar_url === 'string', `got ${upRes.status} ${JSON.stringify(upData).slice(0, 120)}`)
+  ok('avatar stored in universal-api-avatarsv4', String(upData.avatar_url ?? '').includes('/universal-api-avatarsv4/avatars/'), upData.avatar_url)
+  let avatarBytes = 0
+  if (upData.avatar_display_url) {
+    const got = await fetch(upData.avatar_display_url)
+    avatarBytes = (await got.arrayBuffer()).byteLength
+    ok('signed display url returns the real bytes', got.status === 200 && avatarBytes === pngBytes.length, `status=${got.status} bytes=${avatarBytes}`)
+  } else {
+    ok('signed display url returned', false, 'no avatar_display_url')
+  }
+  const rawRes = await fetch(String(upData.avatar_url ?? ''))
+  ok('raw object url is private (401/403, not public)', rawRes.status === 401 || rawRes.status === 403, `got ${rawRes.status}`)
+  r = await req('DELETE', '/api/v1/profile/avatar', { token })
+  ok('avatar delete 200', r.status === 200, `got ${r.status}`)
+
   /* -- summary -- */
   console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
   if (failures.length) {

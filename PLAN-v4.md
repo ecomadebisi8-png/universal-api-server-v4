@@ -200,7 +200,7 @@ All done 2026-12-03 except B2 keys (values only the user has).
 - [x] `wrangler.toml`: name `universal-api-server-v4`, database `universal-api-db-v4` + new id
 - [x] version 4.0.0 in `src/version.ts` + `package.json`
 - [x] CHANGELOG `[4.0.0]` entry: fork, fresh DB, no data migration
-- [x] secrets: JWT_SECRET fresh (generated on the new worker); **B2 keys still pending user values** — `wrangler secret put B2_KEY_ID / B2_APP_KEY / B2_BUCKET / B2_ENDPOINT / B2_REGION` on universal-api-server-v4 (avatar upload 503s until then, everything else live)
+- [x] secrets set on the new worker: JWT_SECRET fresh; B2 keys from the user's new bucket `universal-api-avatarsv4` (key `uas-avatar-keyv4`, endpoint s3.us-east-005.backblazeb2.com, region us-east-005). Avatar chain verified live 2026-12-05: one-call upload 200, signed display url returns real bytes, raw object 401 (private). tests/test-v4.mjs now 40/40.
 - [x] ADMIN_EMAILS set on the new worker (both owner emails, carried in `[vars]`)
 - [x] first deploy green, schema self-created, owner account registered (ecomadebisi8@gmail.com, password set, reported in chat)
 - [x] `tests/test-v4.mjs` smoke suite green against the live v4 worker — 34/34
