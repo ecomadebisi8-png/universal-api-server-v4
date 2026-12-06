@@ -17,6 +17,9 @@ REALTIME_ENABLED = "true"
 AI_MEMORY_ENABLED = "true"
 # v3.7 webhook outbox module; set "false" to disable subscriptions + cron delivery
 WEBHOOKS_ENABLED = "true"
+# v4.1: echo password-reset codes in API responses so the flow is usable
+# before Brevo email delivery lands in v4.4. Flip to "false" then.
+DEV_OTP_ECHO = "true"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

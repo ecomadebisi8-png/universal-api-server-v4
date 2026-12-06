@@ -9,13 +9,14 @@ export const JWT_ACCESS_TTL_MS = 15 * 60 * 1000            // 15 minutes
 export const JWT_REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000  // 7 days
 
 export function generateAccessToken(
-  payload: { sub: string; email: string; role: string },
+  payload: { sub: string; email: string; role: string; pv?: number },
   secret: string
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000)
   return sign(
     {
       ...payload,
+      pv: payload.pv ?? 0,
       iat: now,
       exp: now + JWT_ACCESS_TTL_MS / 1000,
       typ: 'access',

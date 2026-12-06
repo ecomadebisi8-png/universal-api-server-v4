@@ -16,15 +16,20 @@ import { generateOTP, hashApiKey, hashOtp } from '../lib/random'
 import { isValidEmail, parseJson } from '../lib/request'
 import {
   bumpOtpAttempts,
+  bumpTokenVersion,
   createUser,
   deleteAllUserRefreshTokens,
   deleteRefreshToken,
+  deleteSessionRow,
+  deleteUserCascade,
   ensureAuthTablesOnce,
   getUserByEmail,
   getUserById,
   getRefreshToken,
+  listSessionRows,
   logRequest,
   markOTPUsed,
+  sessionMatchesHash,
   storeOTP,
   storeRefreshToken,
   updateUserPassword,
@@ -32,13 +37,29 @@ import {
 } from '../lib/db'
 import { publishEvent } from '../lib/events'
 import { createDefaultKeyForUser, getDefaultKeyPlain } from '../lib/default-key'
+import { assertTokenFresh } from '../middleware/auth'
+import {
+  accountDeleteSchema,
+  changePasswordSchema,
+  forgotSchema,
+  loginSchema,
+  parseWith,
+  registerSchema,
+  resetSchema,
+} from '../lib/validate'
+
+/** Best-effort device label for a session row (browser UA, trimmed). */
+function sessionLabel(c: any): string {
+  const ua = String(c.req.header('User-Agent') ?? '').slice(0, 120)
+  return ua || 'unknown device'
+}
 
 const auth = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
 auth.get('/', (c) => {
   return c.json({
     module: 'auth',
-    version: 'v3.1',
+    version: 'v4.1',
     status: 'active',
     endpoints: [
       'POST /api/v1/auth/register',
@@ -48,7 +69,12 @@ auth.get('/', (c) => {
       'GET  /api/v1/auth/me',
       'POST /api/v1/auth/send-otp',
       'POST /api/v1/auth/verify-otp',
+      'POST /api/v1/auth/forgot            (v4.1: start a password reset)',
+      'POST /api/v1/auth/reset             (v4.1: finish a password reset)',
+      'GET  /api/v1/auth/sessions          (v4.1: your live devices)',
+      'DELETE /api/v1/auth/sessions/:id    (v4.1: sign out one device)',
       'POST /api/v1/auth/change-password',
+      'DELETE /api/v1/auth/account         (v4.1: self-serve deletion)',
       'POST /api/v1/auth/logout-all',
     ],
   })
@@ -56,16 +82,9 @@ auth.get('/', (c) => {
 
 /* -- Register -- */
 auth.post('/register', async (c) => {
-  const body = await parseJson<{ email?: string; password?: string }>(c)
-  if (!body?.email || !body.password) {
-    return c.json({ error: 'Email and password required' }, 400)
-  }
-  if (!isValidEmail(body.email)) {
-    return c.json({ error: 'Invalid email format' }, 400)
-  }
-  if (body.password.length < 8) {
-    return c.json({ error: 'Password must be at least 8 characters' }, 400)
-  }
+  const parsed = await parseWith(await parseJson(c), registerSchema)
+  if (!parsed.ok) return parsed.response
+  const body = parsed.data
 
   await ensureAuthTablesOnce(c.env.DB)
 
@@ -77,11 +96,11 @@ auth.post('/register', async (c) => {
   const passwordHash = await hashPassword(body.password)
   const userId = await createUser(c.env.DB, body.email, passwordHash)
 
-  const accessToken = await generateAccessToken({ sub: userId, email: body.email, role: 'user' }, c.env.JWT_SECRET)
+  const accessToken = await generateAccessToken({ sub: userId, email: body.email, role: 'user', pv: 0 }, c.env.JWT_SECRET)
   const refreshToken = await generateRefreshToken({ sub: userId, email: body.email }, c.env.JWT_SECRET)
   const refreshHash = await hashApiKey(refreshToken)
   const refreshExpires = new Date(Date.now() + JWT_REFRESH_TTL_MS).toISOString()
-  await storeRefreshToken(c.env.DB, userId, refreshHash, refreshExpires)
+  await storeRefreshToken(c.env.DB, userId, refreshHash, refreshExpires, sessionLabel(c))
   await publishEvent(c.env.DB, userId, 'user.registered', { email_domain: body.email.split('@')[1] ?? '' })
 
   // v3.4: every account gets its owner-class default API key at signup
@@ -102,10 +121,9 @@ auth.post('/register', async (c) => {
 
 /* -- Login -- */
 auth.post('/login', async (c) => {
-  const body = await parseJson<{ email?: string; password?: string }>(c)
-  if (!body?.email || !body.password) {
-    return c.json({ error: 'Email and password required' }, 400)
-  }
+  const parsed = await parseWith(await parseJson(c), loginSchema)
+  if (!parsed.ok) return parsed.response
+  const body = parsed.data
 
   await ensureAuthTablesOnce(c.env.DB)
 
@@ -119,11 +137,11 @@ auth.post('/login', async (c) => {
     return c.json({ error: 'Invalid credentials' }, 401)
   }
 
-  const accessToken = await generateAccessToken({ sub: user.id, email: user.email, role: user.role }, c.env.JWT_SECRET)
+  const accessToken = await generateAccessToken({ sub: user.id, email: user.email, role: user.role, pv: user.token_version }, c.env.JWT_SECRET)
   const refreshToken = await generateRefreshToken({ sub: user.id, email: user.email }, c.env.JWT_SECRET)
   const refreshHash = await hashApiKey(refreshToken)
   const refreshExpires = new Date(Date.now() + JWT_REFRESH_TTL_MS).toISOString()
-  await storeRefreshToken(c.env.DB, user.id, refreshHash, refreshExpires)
+  await storeRefreshToken(c.env.DB, user.id, refreshHash, refreshExpires, sessionLabel(c))
   await publishEvent(c.env.DB, user.id, 'user.login', {})
 
   // v3.4: the default key is re-loaded on every login (decrypted per request)
@@ -170,9 +188,9 @@ auth.post('/refresh', async (c) => {
   const newRefreshToken = await generateRefreshToken({ sub: user.id, email: user.email }, c.env.JWT_SECRET)
   const newRefreshHash = await hashApiKey(newRefreshToken)
   const newRefreshExpires = new Date(Date.now() + JWT_REFRESH_TTL_MS).toISOString()
-  await storeRefreshToken(c.env.DB, user.id, newRefreshHash, newRefreshExpires)
+  await storeRefreshToken(c.env.DB, user.id, newRefreshHash, newRefreshExpires, sessionLabel(c))
 
-  const accessToken = await generateAccessToken({ sub: user.id, email: user.email, role: user.role }, c.env.JWT_SECRET)
+  const accessToken = await generateAccessToken({ sub: user.id, email: user.email, role: user.role, pv: user.token_version }, c.env.JWT_SECRET)
 
   await logRequest(c.env.DB, '/api/v1/auth/refresh', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
 
@@ -194,7 +212,7 @@ auth.post('/logout', async (c) => {
   return c.json({ status: 'logged_out' })
 })
 
-/* -- Logout everywhere (all refresh tokens for this user) -- */
+/* -- Logout everywhere (all refresh tokens + every access token) -- */
 auth.post('/logout-all', async (c) => {
   const authHeader = c.req.header('Authorization')
   if (!authHeader?.startsWith('Bearer ')) {
@@ -204,12 +222,18 @@ auth.post('/logout-all', async (c) => {
   if (!payload) {
     return c.json({ error: 'Invalid or expired token' }, 401)
   }
+  const stale = await assertTokenFresh(c, payload)
+  if (stale) return stale
   await deleteAllUserRefreshTokens(c.env.DB, payload.sub)
+  // v4.1: bumping the token version kills the access tokens too, not just
+  // the refresh tokens — otherwise the 15-minute windows survive a logout.
+  await bumpTokenVersion(c.env.DB, payload.sub)
+  await publishEvent(c.env.DB, payload.sub, 'user.logout_all', {})
   await logRequest(c.env.DB, '/api/v1/auth/logout-all', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, payload.sub)
   return c.json({ status: 'logged_out_everywhere' })
 })
 
-/* -- Change password (revokes all refresh tokens) -- */
+/* -- Change password (revokes all refresh tokens + all access tokens) -- */
 auth.post('/change-password', async (c) => {
   const authHeader = c.req.header('Authorization')
   if (!authHeader?.startsWith('Bearer ')) {
@@ -219,17 +243,12 @@ auth.post('/change-password', async (c) => {
   if (!payload) {
     return c.json({ error: 'Invalid or expired token' }, 401)
   }
+  const stale = await assertTokenFresh(c, payload)
+  if (stale) return stale
 
-  const body = await parseJson<{ current_password?: string; new_password?: string }>(c)
-  if (!body?.current_password || !body.new_password) {
-    return c.json({ error: 'current_password and new_password required' }, 400)
-  }
-  if (body.new_password.length < 8) {
-    return c.json({ error: 'New password must be at least 8 characters' }, 400)
-  }
-  if (body.new_password === body.current_password) {
-    return c.json({ error: 'New password must differ from the current password' }, 400)
-  }
+  const parsed = await parseWith(await parseJson(c), changePasswordSchema)
+  if (!parsed.ok) return parsed.response
+  const body = parsed.data
 
   const user = await getUserById(c.env.DB, payload.sub)
   if (!user) {
@@ -243,6 +262,9 @@ auth.post('/change-password', async (c) => {
   const newHash = await hashPassword(body.new_password)
   await updateUserPassword(c.env.DB, user.id, newHash)
   await deleteAllUserRefreshTokens(c.env.DB, user.id)
+  // v4.1: bumping the token version kills every access token minted before
+  // the password changed (they were signed with the old session).
+  await bumpTokenVersion(c.env.DB, user.id)
   await publishEvent(c.env.DB, user.id, 'user.password_changed', {})
 
   await logRequest(c.env.DB, '/api/v1/auth/change-password', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
@@ -261,6 +283,8 @@ auth.get('/me', async (c) => {
   if (!payload) {
     return c.json({ error: 'Invalid or expired token' }, 401)
   }
+  const stale = await assertTokenFresh(c, payload)
+  if (stale) return stale
 
   return c.json({
     status: 'ok',
@@ -334,11 +358,11 @@ auth.post('/verify-otp', async (c) => {
     return c.json({ error: 'User not found' }, 401)
   }
 
-  const accessToken = await generateAccessToken({ sub: user.id, email: user.email, role: user.role }, c.env.JWT_SECRET)
+  const accessToken = await generateAccessToken({ sub: user.id, email: user.email, role: user.role, pv: user.token_version }, c.env.JWT_SECRET)
   const refreshToken = await generateRefreshToken({ sub: user.id, email: user.email }, c.env.JWT_SECRET)
   const refreshHash = await hashApiKey(refreshToken)
   const refreshExpires = new Date(Date.now() + JWT_REFRESH_TTL_MS).toISOString()
-  await storeRefreshToken(c.env.DB, user.id, refreshHash, refreshExpires)
+  await storeRefreshToken(c.env.DB, user.id, refreshHash, refreshExpires, sessionLabel(c))
 
   // v3.4: OTP login is a login path too — the default key comes along
   const defaultKey = await getDefaultKeyPlain(c.env.DB, user.id, c.env.JWT_SECRET)
@@ -352,6 +376,172 @@ auth.post('/verify-otp', async (c) => {
     refresh_token: refreshToken,
     default_api_key: defaultKey,
     expires_in: JWT_ACCESS_TTL_MS / 1000,
+  })
+})
+
+/* -- Forgot password: start a reset (v4.1) -- */
+auth.post('/forgot', async (c) => {
+  const parsed = await parseWith(await parseJson(c), forgotSchema)
+  if (!parsed.ok) return parsed.response
+  const email = parsed.data.email
+
+  await ensureAuthTablesOnce(c.env.DB)
+
+  // Same status either way: this route must never reveal whether an
+  // email has an account (no user enumeration).
+  const generic = { status: 'reset_code_sent', message: 'If an account exists, a reset code is on its way.' }
+
+  const user = await getUserByEmail(c.env.DB, email)
+  if (!user) {
+    await logRequest(c.env.DB, '/api/v1/auth/forgot', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200)
+    return c.json(generic)
+  }
+
+  const code = generateOTP()
+  const codeHash = await hashOtp(email, code)
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+  // purpose 'reset' keeps these codes apart from login OTPs
+  await storeOTP(c.env.DB, email, codeHash, expiresAt, 'reset')
+  await logRequest(c.env.DB, '/api/v1/auth/forgot', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
+
+  const echoCode = c.env.DEV_OTP_ECHO === 'true' || c.env.ENVIRONMENT !== 'production'
+  return c.json({
+    ...generic,
+    ...(echoCode ? { otp_code: code, note: 'Dev mode: code echoed in response. Wire email delivery before production use.' } : {}),
+  })
+})
+
+/* -- Reset password: finish a reset (v4.1) -- */
+auth.post('/reset', async (c) => {
+  const parsed = await parseWith(await parseJson(c), resetSchema)
+  if (!parsed.ok) return parsed.response
+  const { email, code, new_password } = parsed.data
+
+  await ensureAuthTablesOnce(c.env.DB)
+
+  const otp = await verifyOTP(c.env.DB, email, await hashOtp(email, code), 'reset')
+  if (!otp) {
+    await bumpOtpAttempts(c.env.DB, email)
+    return c.json({ error: 'Invalid or expired reset code' }, 401)
+  }
+  const expiresAt = new Date(otp.expires_at as string)
+  if (expiresAt <= new Date()) {
+    return c.json({ error: 'Reset code expired' }, 401)
+  }
+  await markOTPUsed(c.env.DB, otp.id as string)
+
+  const user = await getUserByEmail(c.env.DB, email)
+  if (!user) {
+    return c.json({ error: 'Invalid or expired reset code' }, 401)
+  }
+
+  const newHash = await hashPassword(new_password)
+  await updateUserPassword(c.env.DB, user.id, newHash)
+  // A reset is a full re-login: every session dies, refresh and access alike.
+  await deleteAllUserRefreshTokens(c.env.DB, user.id)
+  await bumpTokenVersion(c.env.DB, user.id)
+  await publishEvent(c.env.DB, user.id, 'user.password_reset', {})
+  await logRequest(c.env.DB, '/api/v1/auth/reset', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
+
+  return c.json({
+    status: 'password_reset',
+    note: 'All sessions were signed out. Log in with the new password.',
+  })
+})
+
+/* -- Sessions: your live devices (v4.1) -- */
+auth.get('/sessions', async (c) => {
+  const authHeader = c.req.header('Authorization')
+  if (!authHeader?.startsWith('Bearer ')) {
+    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
+  }
+  const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
+  if (!payload) {
+    return c.json({ error: 'Invalid or expired token' }, 401)
+  }
+  const stale = await assertTokenFresh(c, payload)
+  if (stale) return stale
+
+  await ensureAuthTablesOnce(c.env.DB)
+  const rows = await listSessionRows(c.env.DB, payload.sub)
+
+  // The client may hand its current refresh token so the list can flag
+  // which row is the caller (we compare hashes, never expose one).
+  const currentToken = c.req.query('refresh_token') ?? ''
+  const sessions = []
+  for (const row of rows) {
+    const isCurrent = currentToken
+      ? await sessionMatchesHash(c.env.DB, row.id, payload.sub, await hashApiKey(currentToken))
+      : false
+    sessions.push({ id: row.id, label: row.label, created_at: row.created_at, expires_at: row.expires_at, current: isCurrent })
+  }
+  return c.json({ status: 'ok', sessions, count: sessions.length })
+})
+
+/* -- Sign out one device (v4.1) -- */
+auth.delete('/sessions/:id', async (c) => {
+  const authHeader = c.req.header('Authorization')
+  if (!authHeader?.startsWith('Bearer ')) {
+    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
+  }
+  const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
+  if (!payload) {
+    return c.json({ error: 'Invalid or expired token' }, 401)
+  }
+  const stale = await assertTokenFresh(c, payload)
+  if (stale) return stale
+
+  const removed = await deleteSessionRow(c.env.DB, c.req.param('id'), payload.sub)
+  if (!removed) {
+    return c.json({ error: 'Session not found' }, 404)
+  }
+  await logRequest(c.env.DB, '/api/v1/auth/sessions/:id', 'DELETE', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, payload.sub)
+  return c.json({ status: 'session_revoked', id: c.req.param('id') })
+})
+
+/* -- Self-serve account deletion (v4.1) -- */
+auth.delete('/account', async (c) => {
+  const authHeader = c.req.header('Authorization')
+  if (!authHeader?.startsWith('Bearer ')) {
+    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
+  }
+  const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
+  if (!payload) {
+    return c.json({ error: 'Invalid or expired token' }, 401)
+  }
+  const stale = await assertTokenFresh(c, payload)
+  if (stale) return stale
+
+  const parsed = await parseWith(await parseJson(c), accountDeleteSchema)
+  if (!parsed.ok) return parsed.response
+
+  const user = await getUserById(c.env.DB, payload.sub)
+  if (!user) {
+    return c.json({ error: 'User not found' }, 404)
+  }
+  const ok = await verifyPassword(parsed.data.password, user.password_hash)
+  if (!ok) {
+    return c.json({ error: 'Password is incorrect' }, 401)
+  }
+  // An owner deleting their own account would lock everyone out of admin.
+  const owners = (c.env.ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((e: string) => e.trim().toLowerCase())
+    .filter(Boolean)
+  if (owners.includes(user.email.toLowerCase())) {
+    return c.json(
+      { error: 'Owner accounts cannot self-delete: that would lock the server out of admin. Ask another owner, or change ADMIN_EMAILS first.', code: 'owner_cannot_delete' },
+      409
+    )
+  }
+
+  const counts = await deleteUserCascade(c.env.DB, user.id, user.email)
+  await logRequest(c.env.DB, '/api/v1/auth/account', 'DELETE', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
+
+  return c.json({
+    status: 'account_deleted',
+    removed: counts,
+    note: 'Your account, keys, sessions, conversations, webhooks and admin grants are erased.',
   })
 })
 

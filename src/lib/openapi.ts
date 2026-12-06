@@ -10,7 +10,7 @@ export const openApiSpec: Record<string, any> = {
   openapi: '3.1.0',
   info: {
     title: 'Universal API Server',
-    version: '4.0.0',
+    version: '4.1.0',
     description:
       'One backend for everything: accounts, JWT sessions, API keys, a D1 item store, ' +
       'cloud AI (chat/embeddings) with an OpenAI-compatible endpoint, persistent AI ' +
@@ -18,7 +18,7 @@ export const openApiSpec: Record<string, any> = {
       'a signed webhook outbox. Free-tier Cloudflare Workers.',
   },
   servers: [
-    { url: 'https://universal-api-server-v3.ecomadebisi8-94e.workers.dev', description: 'Production (live)' },
+    { url: 'https://universal-api-server-v4.ecomadebisi8-94e.workers.dev', description: 'Production (live)' },
     { url: 'http://localhost:8787', description: 'Local wrangler dev' },
   ],
   tags: [
@@ -65,13 +65,28 @@ export const openApiSpec: Record<string, any> = {
       post: { operationId: 'verifyOtp', tags: ['auth'], summary: 'Verify an OTP code', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['email', 'code'], properties: { email: { type: 'string' }, code: { type: 'string' } } } } } }, responses: { 200: { description: 'verified' }, 400: { $ref: '#/components/responses/Error' } } },
     },
     '/api/v1/auth/change-password': {
-      post: { operationId: 'createApiV1AuthChange-password', tags: ['auth'], summary: 'Change password', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['old_password', 'new_password'], properties: { old_password: { type: 'string' }, new_password: { type: 'string', minLength: 8 } } } } } }, responses: { 200: { description: 'ok' }, 401: { $ref: '#/components/responses/Error' } } },
+      post: { operationId: 'createApiV1AuthChange-password', tags: ['auth'], summary: 'Change password — kills every session (refresh AND access tokens)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['current_password', 'new_password'], properties: { current_password: { type: 'string' }, new_password: { type: 'string', minLength: 8 } } } } } }, responses: { 200: { description: 'ok' }, 401: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/auth/forgot': {
+      post: { operationId: 'forgotPassword', tags: ['auth'], summary: 'Start a password reset (always the same answer — no user enumeration)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email' } } } } } }, responses: { 200: { description: 'reset_code_sent' }, 400: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/auth/reset': {
+      post: { operationId: 'resetPassword', tags: ['auth'], summary: 'Finish a password reset with the emailed code — kills every session', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['email', 'code', 'new_password'], properties: { email: { type: 'string', format: 'email' }, code: { type: 'string', pattern: '^\\d{6}$' }, new_password: { type: 'string', minLength: 8 } } } } } }, responses: { 200: { description: 'password_reset' }, 401: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/auth/sessions': {
+      get: { operationId: 'listSessions', tags: ['auth'], summary: 'Your live devices (query refresh_token to flag the current one)', responses: { 200: { description: 'sessions' }, 401: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/auth/sessions/{id}': {
+      delete: { operationId: 'revokeSession', tags: ['auth'], summary: 'Sign out one device', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'session_revoked' }, 404: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/auth/account': {
+      delete: { operationId: 'deleteAccount', tags: ['auth'], summary: 'Self-serve account deletion (password confirm; cascade erases everything)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['password'], properties: { password: { type: 'string' } } } } } }, responses: { 200: { description: 'account_deleted' }, 401: { $ref: '#/components/responses/Error' }, 409: { $ref: '#/components/responses/Error' } } },
     },
     '/api/v1/auth/logout': {
       post: { operationId: 'createApiV1AuthLogout', tags: ['auth'], summary: 'Forget this session', responses: { 200: { description: 'ok' } } },
     },
     '/api/v1/auth/logout-all': {
-      post: { operationId: 'createApiV1AuthLogout-all', tags: ['auth'], summary: 'Revoke every refresh token', responses: { 200: { description: 'ok' } } },
+      post: { operationId: 'createApiV1AuthLogout-all', tags: ['auth'], summary: 'Revoke every refresh token AND every access token (pv bump)', responses: { 200: { description: 'ok' } } },
     },
     /* api keys */
     '/api/v1/auth/api-keys': {
@@ -207,7 +222,10 @@ export const openApiSpec: Record<string, any> = {
     '/api/v1/profile/avatar': {
       get: { operationId: 'getApiV1ProfileAvatar', tags: ['profile'], summary: 'Fetch your avatar image bytes', responses: { 200: { description: 'image' } } },
     },
-    /* admin (admin role only) */
+    /* admin (owner | admin | readonly — resolved per request) */
+    '/api/v1/admin/me': {
+      get: { operationId: 'getApiV1AdminMe', tags: ['admin'], summary: 'The calling admin + their level', responses: { 200: { description: '{ admin }' } } },
+    },
     '/api/v1/admin/stats': {
       get: { operationId: 'getApiV1AdminStats', tags: ['admin'], summary: 'Server-wide stats', responses: { 200: { description: 'stats' }, 403: { $ref: '#/components/responses/Error' } } },
     },
@@ -221,7 +239,14 @@ export const openApiSpec: Record<string, any> = {
       get: { operationId: 'getApiV1AdminUsersId', tags: ['admin'], summary: 'User detail', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'user' } } },
     },
     '/api/v1/admin/logs': {
-      get: { operationId: 'getApiV1AdminLogs', tags: ['admin'], summary: 'Request logs', responses: { 200: { description: 'logs' } } },
+      get: { operationId: 'getApiV1AdminLogs', tags: ['admin'], summary: 'Request logs (full admins only — readonly gets 403 admin_readonly)', responses: { 200: { description: 'logs' }, 403: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/admin/admins': {
+      get: { operationId: 'listAdmins', tags: ['admin'], summary: 'Owner-minted admin grants (any level reads)', responses: { 200: { description: '{ owners, admins }' } } },
+      post: { operationId: 'grantAdmin', tags: ['admin'], summary: 'Mint an admin grant — OWNER ONLY', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['email', 'role'], properties: { email: { type: 'string', format: 'email' }, role: { type: 'string', enum: ['admin', 'readonly'] } } } } } }, responses: { 201: { description: 'granted' }, 403: { $ref: '#/components/responses/Error' }, 404: { $ref: '#/components/responses/Error' }, 409: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/admin/admins/{id}': {
+      delete: { operationId: 'revokeAdmin', tags: ['admin'], summary: 'Revoke an admin grant — OWNER ONLY', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'revoked' }, 403: { $ref: '#/components/responses/Error' }, 404: { $ref: '#/components/responses/Error' } } },
     },
   },
   components: {

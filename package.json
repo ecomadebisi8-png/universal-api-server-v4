@@ -1,9 +1,9 @@
 {
   "name": "universal-api-server",
-    "version": "4.0.0",
-    "private": true,
-    "type": "module",
-    "description": "Universal API server v4 - TypeScript + Hono on Cloudflare Workers, modular structure",
+  "version": "4.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Universal API server v4 - TypeScript + Hono on Cloudflare Workers, modular structure",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "aws4fetch": "^1.0.20",
-    "hono": "^4.5.0"
+    "hono": "^4.5.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20240529.0",

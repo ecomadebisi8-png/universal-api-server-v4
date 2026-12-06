@@ -259,6 +259,43 @@ export async function ensureAuthTables(db: D1Database) {
     )
   `).run()
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_events_user_seq ON events(user_id, seq)`).run()
+
+  /* -- v4.1 migrations: password reset, sessions, token version, admins -- */
+  // token_version: bumping it invalidates every access token minted before
+  // the bump (password change / force-logout kills sessions instantly).
+  try {
+    await db.prepare(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`).run()
+  } catch {
+    // column already exists on a v4.1 database
+  }
+  // OTP purpose: 'login' (the v3 flow) vs 'reset' (password reset) so a code
+  // minted for one flow can never be replayed on the other.
+  try {
+    await db.prepare(`ALTER TABLE otp_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'login'`).run()
+  } catch {
+    // column already exists on a v4.1 database
+  }
+  // Session label (who/where): shown in GET /auth/sessions so a user can
+  // recognise their own devices.
+  try {
+    await db.prepare(`ALTER TABLE refresh_tokens ADD COLUMN label TEXT NOT NULL DEFAULT ''`).run()
+  } catch {
+    // column already exists on a v4.1 database
+  }
+  // Runtime admins: owner-minted grants stored in the DB, not env vars.
+  //   role 'admin'    = full admin powers (everything except minting admins)
+  //   role 'readonly' = partial access: read users + stats only, no writes,
+  //                    no logs, no key/user mutation
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS admins (
+      id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      email      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      role       TEXT NOT NULL DEFAULT 'readonly',
+      granted_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_admins_email ON admins(email)`).run()
 }
 
 /** Standalone bootstrap for the events table (SSE self-heals on open). */
@@ -296,7 +333,7 @@ export function ensureAuthTablesOnce(db: D1Database): Promise<void> {
 
 /* -- Row types -- */
 
-export type UserRow = { id: string; email: string; password_hash: string; role: string }
+export type UserRow = { id: string; email: string; password_hash: string; role: string; token_version: number }
 export type RefreshTokenRow = { user_id: string; expires_at: string }
 export type OtpRow = { id: string; expires_at: string; used: number; attempts: number }
 export type ApiKeyRow = {
@@ -315,11 +352,24 @@ export type ApiKeyRow = {
 /* -- Users -- */
 
 export async function getUserByEmail(db: D1Database, email: string): Promise<UserRow | null> {
-  return await db.prepare(`SELECT id, email, password_hash, role FROM users WHERE email = ?`).bind(email).first<UserRow>()
+  return await db.prepare(`SELECT id, email, password_hash, role, token_version FROM users WHERE email = ?`).bind(email).first<UserRow>()
 }
 
 export async function getUserById(db: D1Database, id: string): Promise<UserRow | null> {
-  return await db.prepare(`SELECT id, email, password_hash, role FROM users WHERE id = ?`).bind(id).first<UserRow>()
+  return await db.prepare(`SELECT id, email, password_hash, role, token_version FROM users WHERE id = ?`).bind(id).first<UserRow>()
+}
+
+/** Current token version for the JWT freshness check (cheap PK lookup). */
+export async function getTokenVersion(db: D1Database, userId: string): Promise<number | null> {
+  const row = await db.prepare(`SELECT token_version FROM users WHERE id = ?`).bind(userId).first<{ token_version: number }>()
+  return row ? row.token_version : null
+}
+
+/** Invalidate every access token minted before this call (password change etc.). */
+export async function bumpTokenVersion(db: D1Database, userId: string): Promise<number> {
+  await db.prepare(`UPDATE users SET token_version = token_version + 1, updated_at = datetime('now') WHERE id = ?`).bind(userId).run()
+  const row = await db.prepare(`SELECT token_version FROM users WHERE id = ?`).bind(userId).first<{ token_version: number }>()
+  return row?.token_version ?? 1
 }
 
 export async function createUser(db: D1Database, email: string, passwordHash: string, role = 'user'): Promise<string> {
@@ -343,12 +393,37 @@ export async function setUserAvatar(db: D1Database, userId: string, url: string 
   await db.prepare(`UPDATE users SET avatar_url = ?, updated_at = datetime('now') WHERE id = ?`).bind(url, userId).run()
 }
 
-/* -- Refresh tokens -- */
+/* -- Refresh tokens / sessions -- */
 
-export async function storeRefreshToken(db: D1Database, userId: string, tokenHash: string, expiresAt: string) {
+export type SessionRow = { id: string; label: string; expires_at: string; created_at: string }
+
+export async function storeRefreshToken(db: D1Database, userId: string, tokenHash: string, expiresAt: string, label = '') {
   await db.prepare(
-    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)`
-  ).bind(userId, tokenHash, expiresAt).run()
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, label) VALUES (?, ?, ?, ?)`
+  ).bind(userId, tokenHash, expiresAt, label).run()
+}
+
+/** This user's live sessions (one row per device/login), newest first. */
+export async function listSessionRows(db: D1Database, userId: string): Promise<SessionRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, label, expires_at, created_at FROM refresh_tokens
+     WHERE user_id = ? AND expires_at > datetime('now') ORDER BY created_at DESC`
+  ).bind(userId).all<SessionRow>()
+  return results ?? []
+}
+
+/** Revoke one session by row id. Returns false when it's not this user's. */
+export async function deleteSessionRow(db: D1Database, sessionId: string, userId: string): Promise<boolean> {
+  const res = await db.prepare(`DELETE FROM refresh_tokens WHERE id = ? AND user_id = ?`).bind(sessionId, userId).run()
+  return (res.meta?.changes ?? 0) > 0
+}
+
+/** Does this refresh token hash belong to this session row? (marks "current") */
+export async function sessionMatchesHash(db: D1Database, sessionId: string, userId: string, tokenHash: string): Promise<boolean> {
+  const row = await db.prepare(
+    `SELECT token_hash FROM refresh_tokens WHERE id = ? AND user_id = ?`
+  ).bind(sessionId, userId).first<{ token_hash: string }>()
+  return row?.token_hash === tokenHash
 }
 
 export async function getRefreshToken(db: D1Database, tokenHash: string): Promise<RefreshTokenRow | null> {
@@ -363,19 +438,20 @@ export async function deleteAllUserRefreshTokens(db: D1Database, userId: string)
   await db.prepare(`DELETE FROM refresh_tokens WHERE user_id = ?`).bind(userId).run()
 }
 
-/* -- OTP codes -- */
+/* -- OTP codes (purpose 'login' | 'reset') -- */
 
-export async function storeOTP(db: D1Database, email: string, codeHash: string, expiresAt: string) {
+export async function storeOTP(db: D1Database, email: string, codeHash: string, expiresAt: string, purpose = 'login') {
   await db.prepare(`UPDATE otp_codes SET used = 1 WHERE email = ? AND used = 0`).bind(email).run()
   await db.prepare(
-    `INSERT INTO otp_codes (email, code_hash, expires_at) VALUES (?, ?, ?)`
-  ).bind(email, codeHash, expiresAt).run()
+    `INSERT INTO otp_codes (email, code_hash, expires_at, purpose) VALUES (?, ?, ?, ?)`
+  ).bind(email, codeHash, expiresAt, purpose).run()
 }
 
-export async function verifyOTP(db: D1Database, email: string, codeHash: string): Promise<OtpRow | null> {
+export async function verifyOTP(db: D1Database, email: string, codeHash: string, purpose = 'login'): Promise<OtpRow | null> {
   return await db.prepare(
-    `SELECT id, expires_at, used, attempts FROM otp_codes WHERE email = ? AND code_hash = ? AND used = 0 ORDER BY created_at DESC LIMIT 1`
-  ).bind(email, codeHash).first<OtpRow>()
+    `SELECT id, expires_at, used, attempts FROM otp_codes
+     WHERE email = ? AND code_hash = ? AND used = 0 AND purpose = ? ORDER BY created_at DESC LIMIT 1`
+  ).bind(email, codeHash, purpose).first<OtpRow>()
 }
 
 /** Count a failed verify attempt; after OTP_MAX_ATTEMPTS the code is dead. */
@@ -944,6 +1020,89 @@ export async function setSyncState(db: D1Database, key: string, value: string) {
     `INSERT INTO sync_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
   ).bind(key, value).run()
+}
+
+/* -- Runtime admins (v4.1) — owner-minted grants -- */
+
+export type AdminRow = {
+  id: string
+  email: string
+  role: string
+  granted_by: string
+  created_at: string
+}
+
+/** Every owner-minted admin grant (role 'admin' = full, 'readonly' = partial). */
+export async function listAdminRows(db: D1Database): Promise<AdminRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, email, role, granted_by, created_at FROM admins ORDER BY created_at DESC`
+  ).all<AdminRow>()
+  return results ?? []
+}
+
+export async function getAdminByEmail(db: D1Database, email: string): Promise<AdminRow | null> {
+  return await db.prepare(
+    `SELECT id, email, role, granted_by, created_at FROM admins WHERE email = ?`
+  ).bind(email).first<AdminRow>()
+}
+
+/**
+ * Grant (or upgrade) an admin. Upsert by email so re-granting an existing
+ * admin changes their role instead of failing on the unique index.
+ */
+export async function upsertAdminRow(db: D1Database, email: string, role: 'admin' | 'readonly', grantedBy: string): Promise<AdminRow> {
+  const row = await db.prepare(
+    `INSERT INTO admins (email, role, granted_by) VALUES (?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET role = excluded.role, granted_by = excluded.granted_by
+     RETURNING id, email, role, granted_by, created_at`
+  ).bind(email, role, grantedBy).first<AdminRow>()
+  return row as AdminRow
+}
+
+/** Revoke a grant by row id. Returns false when the id is unknown. */
+export async function deleteAdminRow(db: D1Database, adminId: string): Promise<boolean> {
+  const res = await db.prepare(`DELETE FROM admins WHERE id = ?`).bind(adminId).run()
+  return (res.meta?.changes ?? 0) > 0
+}
+
+/** Drop every grant for an email (used when an account self-deletes). */
+export async function deleteAdminsByEmail(db: D1Database, email: string): Promise<number> {
+  const res = await db.prepare(`DELETE FROM admins WHERE email = ?`).bind(email).run()
+  return res.meta?.changes ?? 0
+}
+
+/* -- Self-serve account deletion (v4.1) -- */
+
+/**
+ * Erase a user and everything that references them. Order matters: children
+ * first, the user row last. Returns the rows removed per table.
+ */
+export async function deleteUserCascade(db: D1Database, userId: string, email: string) {
+  const counts: Record<string, number> = {}
+  const del = async (table: string, sql: string, ...binds: unknown[]) => {
+    try {
+      const res = await db.prepare(sql).bind(...(binds as [string])).run()
+      counts[table] = res.meta?.changes ?? 0
+    } catch {
+      counts[table] = 0 // a missing table/column must never block deletion
+    }
+  }
+  await del('webhook_deliveries', `DELETE FROM webhook_deliveries WHERE webhook_id IN (SELECT id FROM webhooks WHERE user_id = ?)`, userId)
+  await del('webhooks', `DELETE FROM webhooks WHERE user_id = ?`, userId)
+  await del('ai_messages', `DELETE FROM ai_messages WHERE user_id = ?`, userId)
+  await del('ai_conversations', `DELETE FROM ai_conversations WHERE user_id = ?`, userId)
+  await del('ai_memories', `DELETE FROM ai_memories WHERE user_id = ?`, userId)
+  await del('events', `DELETE FROM events WHERE user_id = ?`, userId)
+  await del('refresh_tokens', `DELETE FROM refresh_tokens WHERE user_id = ?`, userId)
+  await del('otp_codes', `DELETE FROM otp_codes WHERE email = ?`, email)
+  await del('admins', `DELETE FROM admins WHERE email = ?`, email)
+  // Apps un-scope their keys first (a delete must never break a live key),
+  // then the keys and the apps themselves go.
+  await del('api_keys_unscope', `UPDATE api_keys SET app_id = NULL WHERE user_id = ?`, userId)
+  await del('api_keys', `DELETE FROM api_keys WHERE user_id = ?`, userId)
+  await del('apps', `DELETE FROM apps WHERE owner_user_id = ?`, userId)
+  await del('users', `DELETE FROM users WHERE id = ?`, userId)
+  return counts
 }
 
 /* -- Housekeeping (scheduled cleanup) -- */

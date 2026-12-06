@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.0.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+**v4.1.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile)
@@ -45,29 +45,29 @@ required for what's deployed today (§15).
 
 ```bash
 # 1. Register and capture the access token
-curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/auth/register \
+curl -s https://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/auth/register \
   -H 'Content-Type: application/json' \
   -d '{"email":"me@example.com","password":"StrongPass123!"}'
 # → { "access_token": "eyJ…", "user": {…} }
 
 # 2. POST your first item (JWT accepted, API key also works)
 TOKEN=eyJ… # paste the one you got
-curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/db/items \
+curl -s https://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/db/items \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"first-note"}'
 
 # 3. Create an app + an app-scoped key (server-to-server traffic uses these)
-curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/apps \
+curl -s https://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/apps \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"my-backend","slug":"my-backend"}'
 # → { "app": { "id": "app_…" } }
-curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/apps/app_…/keys \
+curl -s https://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/apps/app_…/keys \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"server-key"}'
 # → { "key": "…" } — save it: shown once (prefix shown after)
 
 # 4. Chat with the built-in AI (uses the key or JWT)
-curl -s https://universal-api-server-v3.ecomadebisi8-94e.workers.dev/api/v1/ai/chat \
+curl -s https://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/ai/chat \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"message":"Explain D1 to me like I am 12","model":"@cf/meta/llama-3.1-8b-instruct"}'
 ```
@@ -98,7 +98,7 @@ owner-class and **not** app-scoped — see §14.
 ## 4. Full endpoint map
 
 Base URL below is shortened to what follows
-`https://universal-api-server-v3.ecomadebisi8-94e.workers.dev`.
+`https://universal-api-server-v4.ecomadebisi8-94e.workers.dev`.
 
 ### Health
 
@@ -119,10 +119,15 @@ debugging timezone bugs.
 | POST | `/login` | — | `{email, password}` → same shape; `default_key` returned here too |
 | POST | `/refresh` | — | `{refresh_token}` → new token pair |
 | POST | `/logout` | JWT | forgets this device's session |
-| POST | `/logout-all` | JWT | revokes every refresh token for the account |
-| POST | `/change-password` | JWT | `{old_password, new_password}` |
-| POST | `/send-otp` | JWT | email verification code (delivery wired in v3.8) |
-| POST | `/verify-otp` | JWT | `{code}` |
+| POST | `/logout-all` | JWT | revokes every refresh token AND every access token (pv bump) |
+| POST | `/change-password` | JWT | `{current_password, new_password}` — kills every session (v4.1) |
+| POST | `/forgot` | — | start a password reset — always the same answer, no user enumeration (v4.1) |
+| POST | `/reset` | — | `{email, code, new_password}` — finish the reset; kills every session (v4.1) |
+| GET | `/sessions` | JWT | your live devices with labels; `?refresh_token=` flags the current one (v4.1) |
+| DELETE | `/sessions/:id` | JWT | sign out one device (v4.1) |
+| DELETE | `/account` | JWT | self-serve deletion — `{password}`; cascade erases keys, sessions, conversations, webhooks (v4.1) |
+| POST | `/send-otp` | — | email a 6-digit code (10 min TTL; login codes are echoed while `DEV_OTP_ECHO=true`) |
+| POST | `/verify-otp` | — | `{email, code}` → logs in with a fresh token pair |
 | GET | `/me` | JWT | the authenticated user |
 | GET | `/api/v1/auth/api-keys` | JWT | list your keys (masked) |
 | POST | `/api/v1/auth/api-keys` | JWT | `{name, app_id?}` → key shown **once** |
@@ -261,16 +266,32 @@ the payload in transit).
 Avatars live in a private B2 bucket; reads are served through short-lived
 signed URLs minted by the worker (no public bucket).
 
-### Admin — `/api/v1/admin` (admin role only)
+### Admin — `/api/v1/admin` (three levels, resolved per request)
 
-`GET /stats`, `GET /users`, `GET /users/:id`, `POST /users/:id/role`,
-`GET /logs`, `GET /me`.
+| Method | Endpoint | Auth | What it does |
+|---|---|---|---|
+| GET | `/me` | any level | the calling admin + their level |
+| GET | `/stats` | any level | server-wide counters |
+| GET | `/users` | any level | user list (non-sensitive columns) |
+| GET | `/logs` | owner, admin | request logs — they carry IPs, so readonly is refused |
+| POST | `/users/:id/role` | owner, admin | promote/demote; kills that user's sessions |
+| GET | `/admins` | any level | owner-minted grants (+ the owner emails) |
+| POST | `/admins` | **owner only** | `{email, role: admin\|readonly}` — mint a grant |
+| DELETE | `/admins/:id` | **owner only** | revoke a grant |
+
+The three levels: **owner** = the emails in `ADMIN_EMAILS` (full powers, and
+the ONLY ones who can mint or revoke admins); **admin** = full admin powers
+granted by the owner; **readonly** = partial access granted by the owner, can
+read users, stats and the grants list but every mutating or sensitive route
+answers `403 admin_readonly`. Grants live in the `admins` table, so promoting
+someone needs no env change and no redeploy — and revoking takes effect on
+their next request.
 
 ---
 
 ## 3.5. API docs (browse and try every endpoint)
 
-- **`GET /openapi.json`** — the full OpenAPI 3.1 spec (48 paths, security declared
+- **`GET /openapi.json`** — the full OpenAPI 3.1 spec (56 paths, security declared
   per endpoint). This is the machine-readable contract; SDK generators and
   Postman both consume it.
 - **`GET /docs`** — Swagger UI in your browser: every endpoint clickable, with
@@ -295,7 +316,7 @@ export UAS_TOKEN=eyJ…      # or UAS_KEY=uas_…
 The UI does exactly this (`test-ui/assets/app.js`):
 
 ```js
-const BASE = 'https://universal-api-server-v3.ecomadebisi8-94e.workers.dev'
+const BASE = 'https://universal-api-server-v4.ecomadebisi8-94e.workers.dev'
 export async function api(method, path, { token, body } = {}) {
   const r = await fetch(BASE + path, {
     method,
@@ -354,7 +375,7 @@ install anything:
 
 ```python
 import requests
-BASE = "https://universal-api-server-v3.ecomadebisi8-94e.workers.dev"
+BASE = "https://universal-api-server-v4.ecomadebisi8-94e.workers.dev"
 tok = requests.post(f"{BASE}/api/v1/auth/register",
     json={"email": "me@example.com", "password": "StrongPass123!"}).json()
 H = {"Authorization": f"Bearer {tok['access_token']}"}
@@ -372,7 +393,7 @@ chat = client.chat.completions.create(
 ## 6. Using the test UI (no code required)
 
 Live at
-`https://ecomadebisi8-png.github.io/universal-api-server-v3.1/test-ui/` —
+`https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/` —
 one page per module, all talking to the live worker:
 
 | Page | What you do there |
@@ -479,8 +500,10 @@ A comment is kept in `src/index.ts`.
 
 ## 9. Data model (D1 tables)
 
-- `users` — identity, bcrypt-style PBKDF2 hash, role
-- `refresh_tokens` — rotating session tokens (per device)
+- `users` — identity, PBKDF2 hash, role, `token_version` (the instant session-kill counter, v4.1)
+- `refresh_tokens` — rotating session tokens (per device, with a device label)
+- `admins` — owner-minted admin grants: email, role (`admin` full / `readonly` partial), granted_by (v4.1)
+- `otp_codes` — hashed 6-digit codes per email, `purpose` `login` or `reset` (v4.1)
 - `api_keys` — owner-class or `app_id`-scoped, AES-GCM encrypted at rest, per-key usage counters
 - `apps` — user-created application namespaces
 - `items` — your data rows (any JSON), tagged by app when written with an app key
@@ -521,8 +544,10 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
   credentials only over HTTPS and prefer API keys over JWTs for servers
 - Keys and secrets: hashed at rest, shown once, rotate by creating a new one
 - Webhook payloads are signed (HMAC) and replay-windowed
-- Admin endpoints require the `admin` role — set it via the admin table, not
-  an API
+- Admin access is three levels (owner / admin / readonly) — the owner mints
+  grants via `POST /api/v1/admin/admins`, and a password change, logout-all,
+  password reset or admin role change invalidates every access token
+  instantly through the token version (`pv`) check
 - File reads (avatars) are gated through signed URLs — the B2 bucket is
   private, the URL is the only door
 
@@ -532,11 +557,14 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
 - **v3.9** — ✅ SDK pilots shipped: JS (`~/uas-kestrel-12e461`) + Python
   (`~/uas-python`), spec repaired to match the server (operationIds on all
   61 operations), SDK smoke tests in the suite, `examples/`
-- **v4.0** — the fork: fresh D1 (`universal-api-db-v4`), new worker, identity
-  completion (password reset, role-system fix, session management…) —
-  full plan in `PLAN-v4.md`
-- **v3.10+** — real OTP email delivery (Brevo), password reset, `uas-default`
-  LoRA training (Hugging Face AutoTrain → `wrangler ai finetune`)
+- **v4.0** — ✅ the fork: fresh D1 (`universal-api-db-v4`), new worker, zero
+  data migration
+- **v4.1** — ✅ identity: password reset, per-device sessions, token version
+  (`pv`) instant kill, owner-minted runtime admins (full + readonly), Zod
+  validation, self-serve account deletion — 94/94 live
+- **v4.2+** — export/import, then v4.4: real OTP email delivery via Brevo
+  (flip `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
+  (Hugging Face AutoTrain → `wrangler ai finetune`)
 - **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
   realtime rooms, queues for all background work
 
@@ -573,7 +601,9 @@ npx wrangler deploy
 
 Required environment (wrangler.toml `[vars]` / secrets):
 `JWT_SECRET`, `AES_KEY` (api-key encryption), `B2_KEY_ID` + `B2_APP_KEY` +
-bucket name (avatars), `WEBHOOKS_ENABLED` (kill switch).
+bucket name (avatars), `WEBHOOKS_ENABLED` (kill switch), `ADMIN_EMAILS`
+(the owner list), `DEV_OTP_ECHO` (`true` echoes OTP codes in responses so the
+login/reset flows are usable before email delivery lands in v4.4).
 
 ## 16. Repo map
 
@@ -583,7 +613,7 @@ src/version.ts      VERSION + uptime helpers
 src/routes/         one file per module (auth, ai, apps, db, events, webhooks…)
 src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store…
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v3.7.mjs — 60/60, incl. both SDK smokes) + results files
+tests/              live test suites (test-v4.mjs — 94/94; older suites kept as history) + results files
 examples/           node-usage.mjs + python-usage.py — real usage, end to end
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README

@@ -6,6 +6,9 @@ export type JWTPayload = {
   sub: string
   email: string
   role?: string
+  /** v4.1: token version — a password change / force-logout bumps it and
+   *  every older access token fails the freshness check instantly */
+  pv?: number
   iat?: number
   exp?: number
   typ?: string
@@ -43,6 +46,9 @@ export type Bindings = {
 
 export type Variables = {
   user?: JWTPayload
+  /** v4.1 admin access level resolved per request (owner | admin | readonly) */
+  admin?: JWTPayload
+  adminLevel?: 'owner' | 'admin' | 'readonly'
   apiKey?: {
     id: string
     name: string

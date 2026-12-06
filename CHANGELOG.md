@@ -5,6 +5,78 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [4.1.0] — 2026-12-05
+
+"Your account is actually yours" — password reset, per-device sessions,
+instant session kill, self-serve deletion, and runtime admins whose powers
+the owner controls. Email verification is deliberately NOT in this release
+(user deferred it); it lands with Brevo in v4.4.
+
+### Password reset (`POST /api/v1/auth/forgot` + `POST /api/v1/auth/reset`)
+- OTP-based on the existing code machine: codes are hashed + salted per email,
+  10-minute TTL, single use, 5-attempt kill, and tagged `purpose='reset'` so a
+  login OTP can never be replayed on the reset flow (new `purpose` column).
+- `/forgot` answers the same generic 200 for known and unknown emails — no
+  user enumeration. Codes are echoed in the response while `DEV_OTP_ECHO=true`
+  (set on the worker so the flow is usable before email delivery lands; flip
+  it to `false` in v4.4).
+- A reset kills every session: all refresh tokens deleted + token version
+  bumped, so access tokens minted before it stop validating instantly.
+
+### Token version `pv` — instant session kill, everywhere
+- Access tokens now carry a `pv` claim; the guard compares it against
+  `users.token_version` (one extra indexed SELECT per authenticated request)
+  and answers `401 token_revoked` on mismatch (or a deleted account).
+- `change-password`, `logout-all`, an admin role change and a password reset
+  all bump the version — the old 15-minute access-token windows no longer
+  survive a logout. Refresh still mints tokens at the CURRENT version.
+- KV caching was considered and dropped: KV writes can lag up to 60s
+  globally, which would weaken the kill switch; D1 read-after-write is ~1s.
+
+### Sessions (`GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/:id`)
+- Every login/register/OTP/refresh stores a session row with the browser's
+  User-Agent as a device label. Users see their live devices and can sign out
+  one at a time (row id, never the token hash). `?refresh_token=` on the list
+  flags which row is the caller (hash compared server-side, never exposed).
+
+### Runtime admins (`admins` table, `GET/POST/DELETE /api/v1/admin/admins`)
+- Three levels resolved per request: **owner** (ADMIN_EMAILS, unchanged),
+  **admin** (full powers), **readonly** (partial).
+- **Only the owner can mint or revoke admins** (owner-only routes; even a full
+  admin gets `403 owner_only`). The grantee must be a registered account
+  (`404 user_not_found` otherwise); an owner email can't be re-granted
+  (`409 already_owner`); grants upsert by email so re-granting changes role.
+- **Readonly = partial access**: can read the user list, stats and the admin
+  grants list. CANNOT read logs (they carry IPs), cannot change roles, cannot
+  mint or revoke admins — `403 admin_readonly` on every mutating/sensitive
+  route. Promotion and revocation take effect on the next request: no env
+  change, no redeploy.
+- A role change kills the target's sessions (refresh tokens + pv bump), same
+  as a password change.
+
+### Validation (Zod) + self-serve account deletion
+- `src/lib/validate.ts`: Zod schemas for register/login/forgot/reset/
+  change-password/account-delete/admin bodies. Bad input is a 400 with
+  `code:'invalid_body'` and a per-field `issues` array.
+- `DELETE /api/v1/auth/account` (password confirm) cascades: webhooks +
+  deliveries, AI conversations/messages/memories, events, sessions, OTPs,
+  admin grants, apps (un-scoping keys first), keys, then the user row.
+  Owners are refused (`409 owner_cannot_delete`) so the server can't be
+  locked out of admin.
+
+### Spec + housekeeping
+- OpenAPI now 56 paths (was 48): forgot, reset, sessions (list + revoke),
+  account delete, admin/me, admin/admins (list + grant + revoke).
+- Two stale spec fixes: `change-password` body is `current_password`
+  (was documented as `old_password`), and `servers[0]` points at the v4
+  worker.
+- Suite: `tests/test-v4.mjs` 94/94 live (was 40) — reset flow, replay
+  rejection, pv kill on every path, sessions, cascade delete, Zod 400s, and
+  the full admin matrix (readonly can/cannot, full admin can, owner-only
+  minting, revocation).
+
+---
+
 ## [4.0.0] — 2026-12-03
 
 The fork. `universal-api-server-v4` is a full copy of the v3 line at 3.9.0,

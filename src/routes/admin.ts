@@ -1,16 +1,36 @@
 /* ============================================================
-   Admin routes — OWNER-ONLY (the server owner and nobody else)
+   Admin routes — three levels, resolved per request
 
-   Access requires a valid JWT access token whose email is listed in
-   the ADMIN_EMAILS environment variable (comma-separated). Everyone
-   else gets 401 (bad token) or 403 (valid user, not an admin).
+   owner    — the email(s) in ADMIN_EMAILS. Full powers + the ONLY
+              ones who can mint or revoke admins.
+   admin    — full admin powers minted by the owner (users, logs,
+              role changes). Cannot mint/revoke admins.
+   readonly — PARTIAL access minted by the owner: read users + stats
+              + the admin list only. No logs, no writes, nothing
+              sensitive. Any mutating call gets 403 admin_readonly.
+
+   Everyone else gets 401 (bad token) or 403 (valid user, no grant).
+   Grants live in the `admins` table (v4.1), so promoting someone no
+   longer needs an env change + redeploy.
    ============================================================ */
 
 import { Hono } from 'hono'
 import type { Bindings, Variables } from '../types'
 import { verifyJWT } from '../lib/jwt'
-import { ensureAuthTablesOnce, logRequest } from '../lib/db'
+import { assertTokenFresh } from '../middleware/auth'
+import {
+  ensureAuthTablesOnce,
+  bumpTokenVersion,
+  deleteAdminRow,
+  deleteAllUserRefreshTokens,
+  getAdminByEmail,
+  listAdminRows,
+  logRequest,
+  upsertAdminRow,
+} from '../lib/db'
 import { VERSION } from '../version'
+import { publishEvent } from '../lib/events'
+import { adminGrantSchema, adminRoleSchema, parseWith } from '../lib/validate'
 
 const admin = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -24,8 +44,20 @@ function adminEmails(c: any): Set<string> {
   )
 }
 
-/** Owner guard: valid JWT access token AND email in ADMIN_EMAILS. */
-async function ownerGuard(c: any, next: any) {
+/**
+ * Resolve the caller's admin level: owner (env bootstrap) beats the
+ * `admins` table, which holds the owner-minted grants.
+ */
+async function resolveLevel(c: any, payload: any): Promise<'owner' | 'admin' | 'readonly' | null> {
+  if (adminEmails(c).has(String(payload.email).toLowerCase())) return 'owner'
+  await ensureAuthTablesOnce(c.env.DB)
+  const row = await getAdminByEmail(c.env.DB, payload.email)
+  if (row?.role === 'admin' || row?.role === 'readonly') return row.role
+  return null
+}
+
+/** Guard: valid, fresh access token AND some admin grant. */
+async function adminGuard(c: any, next: any) {
   const authHeader = c.req.header('Authorization')
   if (!authHeader?.startsWith('Bearer ')) {
     return c.json({ error: 'Missing or invalid Authorization header' }, 401)
@@ -34,37 +66,65 @@ async function ownerGuard(c: any, next: any) {
   if (!payload) {
     return c.json({ error: 'Invalid or expired token' }, 401)
   }
-  if (!adminEmails(c).has(String(payload.email).toLowerCase())) {
+  const stale = await assertTokenFresh(c, payload)
+  if (stale) return stale
+
+  const level = await resolveLevel(c, payload)
+  if (!level) {
     await logRequest(c.env.DB, '/api/v1/admin', c.req.method, c.req.header('CF-Connecting-IP') ?? 'unknown', 403, payload.sub)
-    return c.json({ error: 'Forbidden: admin access only' }, 403)
+    return c.json({ error: 'Forbidden: admin access only', code: 'not_admin' }, 403)
   }
   c.set('user', payload)
+  c.set('admin', payload)
+  c.set('adminLevel', level)
   await next()
 }
 
-admin.use('*', ownerGuard)
+/** Guard for mutating admin routes: readonly admins bounce here. */
+function requireWrite(c: any): Response | null {
+  if (c.get('adminLevel') === 'readonly') {
+    return c.json(
+      { error: 'Read-only admin: this action needs a full admin', code: 'admin_readonly' },
+      403
+    )
+  }
+  return null
+}
+
+admin.use('*', adminGuard)
 
 /* -- Module map -- */
 admin.get('/', (c) => {
   return c.json({
     module: 'admin',
     version: `v${VERSION}`,
-    status: 'owner-only',
+    your_level: c.get('adminLevel'),
+    levels: {
+      owner: 'full powers + the only level who can mint/revoke admins',
+      admin: 'full admin powers (users, logs, role changes)',
+      readonly: 'partial: read users, stats and the admin list only',
+    },
     endpoints: [
       'GET    /api/v1/admin/me',
       'GET    /api/v1/admin/stats',
-      'GET    /api/v1/admin/logs?limit=50',
       'GET    /api/v1/admin/users',
-      'POST   /api/v1/admin/users/:id/role',
+      'GET    /api/v1/admin/logs?limit=50       (full admins)',
+      'GET    /api/v1/admin/admins              (any level)',
+      'POST   /api/v1/admin/admins              (owner only)',
+      'DELETE /api/v1/admin/admins/:id          (owner only)',
+      'POST   /api/v1/admin/users/:id/role      (full admins)',
     ],
   })
 })
 
-/* -- Who am I (admin identity) -- */
+/* -- Who am I (admin identity + level) -- */
 admin.get('/me', (c) => {
   const user = c.get('user')
   if (!user) return c.json({ error: 'Unauthorized' }, 401)
-  return c.json({ status: 'ok', admin: { id: user.sub, email: user.email, role: user.role } })
+  return c.json({
+    status: 'ok',
+    admin: { id: user.sub, email: user.email, role: user.role, level: c.get('adminLevel') },
+  })
 })
 
 /* -- Live server stats -- */
@@ -72,7 +132,7 @@ admin.get('/stats', async (c) => {
   await ensureAuthTablesOnce(c.env.DB)
   const one = (q: string) => c.env.DB.prepare(q).first<{ n: number }>()
   try {
-    const [users, apiKeys, liveSessions, logs24h, items, pendingOtp, rateLimitedIps] = await Promise.all([
+    const [users, apiKeys, liveSessions, logs24h, items, pendingOtp, rateLimitedIps, admins] = await Promise.all([
       one('SELECT COUNT(*) AS n FROM users'),
       one('SELECT COUNT(*) AS n FROM api_keys'),
       one("SELECT COUNT(*) AS n FROM refresh_tokens WHERE expires_at > datetime('now')"),
@@ -80,6 +140,7 @@ admin.get('/stats', async (c) => {
       one('SELECT COUNT(*) AS n FROM items'),
       one("SELECT COUNT(*) AS n FROM otp_codes WHERE used = 0 AND expires_at > datetime('now')"),
       one('SELECT COUNT(DISTINCT ip) AS n FROM rate_limits'),
+      one('SELECT COUNT(*) AS n FROM admins'),
     ])
     return c.json({
       status: 'ok',
@@ -92,6 +153,7 @@ admin.get('/stats', async (c) => {
         items: items?.n ?? 0,
         pending_otp: pendingOtp?.n ?? 0,
         rate_limited_ips: rateLimitedIps?.n ?? 0,
+        admins: admins?.n ?? 0,
       },
     })
   } catch (e) {
@@ -99,17 +161,7 @@ admin.get('/stats', async (c) => {
   }
 })
 
-/* -- Recent request logs -- */
-admin.get('/logs', async (c) => {
-  const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '50', 10) || 50, 1), 500)
-  const { results } = await c.env.DB.prepare(
-    `SELECT id, endpoint, method, ip, user_id, api_key_id, status, created_at
-     FROM api_logs ORDER BY id DESC LIMIT ?`
-  ).bind(limit).all()
-  return c.json({ status: 'ok', logs: results ?? [], count: (results ?? []).length })
-})
-
-/* -- User list -- */
+/* -- User list (non-sensitive columns only; readable by every level) -- */
 admin.get('/users', async (c) => {
   const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '100', 10) || 100, 1), 500)
   const { results } = await c.env.DB.prepare(
@@ -118,30 +170,121 @@ admin.get('/users', async (c) => {
   return c.json({ status: 'ok', users: results ?? [], count: (results ?? []).length })
 })
 
-/* -- Promote / demote a user -- */
-admin.post('/users/:id/role', async (c) => {
-  const id = c.req.param('id')
-  let body: { role?: string } | null = null
+/* -- Recent request logs (carries IPs: full admins only, not readonly) -- */
+admin.get('/logs', async (c) => {
+  const denied = requireWrite(c)
+  if (denied) return denied
+  const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '50', 10) || 50, 1), 500)
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, endpoint, method, ip, user_id, api_key_id, status, created_at
+     FROM api_logs ORDER BY id DESC LIMIT ?`
+  ).bind(limit).all()
+  return c.json({ status: 'ok', logs: results ?? [], count: (results ?? []).length })
+})
+
+/* -- Owner-minted admin grants (any level may read the list) -- */
+admin.get('/admins', async (c) => {
+  await ensureAuthTablesOnce(c.env.DB)
+  const rows = await listAdminRows(c.env.DB)
+  return c.json({
+    status: 'ok',
+    owners: [...adminEmails(c)],
+    admins: rows,
+    count: rows.length,
+  })
+})
+
+/* -- Mint / change an admin grant — OWNER ONLY (the ADMIN_EMAILS owner) -- */
+admin.post('/admins', async (c) => {
+  if (c.get('adminLevel') !== 'owner') {
+    return c.json(
+      { error: 'Owner only: only the owner (ADMIN_EMAILS) can mint admins', code: 'owner_only' },
+      403
+    )
+  }
+  const body = await c.req.json().catch(() => null)
+  const parsed = await parseWith(body, adminGrantSchema)
+  if (!parsed.ok) return parsed.response
+
+  const email = parsed.data.email
+  // The grantee must be a registered account: no point granting admin to a
+  // stranger, and it keeps the grant list tied to real users.
+  const user = await c.env.DB.prepare(`SELECT id, email FROM users WHERE email = ?`).bind(email).first<{ id: string; email: string }>()
+  if (!user) {
+    return c.json({ error: 'User not found: that email has no account yet', code: 'user_not_found' }, 404)
+  }
+  // An owner email can never be downgraded to a partial grant.
+  if (adminEmails(c).has(email)) {
+    return c.json({ error: 'That email is already an owner (ADMIN_EMAILS)', code: 'already_owner' }, 409)
+  }
+
+  const actor = c.get('user')
+  const row = await upsertAdminRow(c.env.DB, email, parsed.data.role, actor?.email ?? 'owner')
   try {
-    body = await c.req.json()
+    await publishEvent(c.env.DB, null, 'admin.granted', { email, role: parsed.data.role }, 'system')
   } catch {
-    /* handled below */
+    // events are best-effort
   }
-  const role = body?.role
-  if (role !== 'admin' && role !== 'user') {
-    return c.json({ error: "role must be 'admin' or 'user'" }, 400)
+  await logRequest(c.env.DB, '/api/v1/admin/admins', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 201, actor?.sub)
+
+  return c.json({
+    status: 'granted',
+    admin: row,
+    note:
+      parsed.data.role === 'readonly'
+        ? 'Partial access: reads users + stats only, no writes, no logs, nothing sensitive.'
+        : 'Full admin powers (cannot mint or revoke admins).',
+  }, 201)
+})
+
+/* -- Revoke a grant — OWNER ONLY -- */
+admin.delete('/admins/:id', async (c) => {
+  if (c.get('adminLevel') !== 'owner') {
+    return c.json(
+      { error: 'Owner only: only the owner (ADMIN_EMAILS) can revoke admins', code: 'owner_only' },
+      403
+    )
   }
+  const id = c.req.param('id')
+  const removed = await deleteAdminRow(c.env.DB, id)
+  if (!removed) {
+    return c.json({ error: 'Admin grant not found' }, 404)
+  }
+  const actor = c.get('user')
+  await logRequest(c.env.DB, '/api/v1/admin/admins/:id', 'DELETE', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, actor?.sub)
+  return c.json({ status: 'revoked', id, note: 'Their access ends on the next request.' })
+})
+
+/* -- Promote / demote a user (legacy role column) — full admins -- */
+admin.post('/users/:id/role', async (c) => {
+  const denied = requireWrite(c)
+  if (denied) return denied
+
+  const body = await c.req.json().catch(() => null)
+  const parsed = await parseWith(body, adminRoleSchema)
+  if (!parsed.ok) return parsed.response
+  const role = parsed.data.role
+  const id = c.req.param('id')
 
   const before = await c.env.DB.prepare('SELECT role FROM users WHERE id = ?').bind(id).first<{ role: string }>()
   if (!before) {
     return c.json({ error: 'User not found' }, 404)
   }
-  await c.env.DB.prepare('UPDATE users SET role = ?, updated_at = datetime(\'now\') WHERE id = ?').bind(role, id).run()
+  await c.env.DB.prepare("UPDATE users SET role = ?, updated_at = datetime('now') WHERE id = ?").bind(role, id).run()
 
   const actor = c.get('user')
+  // A role change is a security event: kill their sessions immediately.
+  await deleteAllUserRefreshTokens(c.env.DB, id)
+  await bumpTokenVersion(c.env.DB, id)
   await logRequest(c.env.DB, '/api/v1/admin/users/:id/role', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, actor?.sub)
 
-  return c.json({ status: 'role_updated', id, previous_role: before.role, role })
+  return c.json({
+    status: 'role_updated',
+    id,
+    previous_role: before.role,
+    role,
+    note: "All of this user's sessions were signed out.",
+  })
 })
 
 export default admin

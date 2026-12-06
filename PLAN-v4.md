@@ -84,14 +84,14 @@ Theme: finish the auth story and fix the role/security inconsistencies found in 
 
 | # | Feature | Why | Effort |
 |---|---------|-----|--------|
-| 1 | Password reset: `POST /auth/forgot` + `POST /auth/reset` (OTP based) | Users forget passwords; the OTP machine already exists, this wires it to a reset instead of a login | 🟢 |
-| 2 | Email verification: token at register, `POST /auth/verify-email` + resend | Anyone can register any email today, and OTP login means full access, so unverified inboxes are a real risk | 🟡 |
-| 3 | Sessions: `GET /auth/sessions` + `DELETE /auth/sessions/:id` | Today it is logout-all or nothing; users want per-device sign out | 🟢 |
-| 4 | Token version (`pv` claim) + KV-cached check | Stateless access tokens live 15 min; `pv` lets a password change or force-logout kill sessions instantly | 🟡 |
-| 5 | Fix the role system: admin guard = ADMIN_EMAILS bootstrap OR live DB role | Today promoting to admin in the DB gives zero access (the guard checks email only) and demoting removes zero access. On role change also revoke refresh tokens + bump `pv` | 🟡 |
-| 6 | Zod validation on auth + admin bodies | Field-level 400s instead of hand-rolled checks | 🟡 |
-| 7 | Self-serve account deletion `DELETE /auth/account` | GDPR-ish hygiene; password confirm, cascade keys and sessions | 🟢 |
-| 8 | `tests/test-v4.mjs` smoke suite over every v3 feature | Prove the fork is equivalent before building on it | 🟡 |
+| 1 | ✅ Password reset: `POST /auth/forgot` + `POST /auth/reset` (OTP based) — shipped in v4.1.0 | Users forget passwords; the OTP machine already exists, this wires it to a reset instead of a login | 🟢 |
+| 2 | Email verification: token at register, `POST /auth/verify-email` + resend — DEFERRED by the user 2026-12-05, lands with Brevo in v4.4 | Anyone can register any email today, and OTP login means full access, so unverified inboxes are a real risk | 🟡 |
+| 3 | ✅ Sessions: `GET /auth/sessions` + `DELETE /auth/sessions/:id` — shipped in v4.1.0 (device labels, current flagged) | Today it is logout-all or nothing; users want per-device sign out | 🟢 |
+| 4 | ✅ Token version (`pv` claim) — shipped in v4.1.0; the check reads D1, not KV (KV writes lag up to 60s globally and would weaken the kill switch) | Stateless access tokens live 15 min; `pv` lets a password change or force-logout kill sessions instantly | 🟡 |
+| 5 | ✅ Role system fixed — shipped in v4.1.0 as the `admins` table (owner/admin/readonly); only the owner (ADMIN_EMAILS) can mint or revoke grants; readonly = partial access (reads only, no logs, no writes) | Today promoting to admin in the DB gives zero access (the guard checks email only) and demoting removes zero access. On role change also revoke refresh tokens + bump `pv` | 🟡 |
+| 6 | ✅ Zod validation on auth + admin bodies — shipped in v4.1.0 (`src/lib/validate.ts`, 400 `invalid_body` + field issues) | Field-level 400s instead of hand-rolled checks | 🟡 |
+| 7 | ✅ Self-serve account deletion `DELETE /auth/account` — shipped in v4.1.0 (full cascade; owners refused) | GDPR-ish hygiene; password confirm, cascade keys and sessions | 🟢 |
+| 8 | ✅ `tests/test-v4.mjs` smoke suite over every v3 feature — 94/94 live as of v4.1.0 | Prove the fork is equivalent before building on it | 🟡 |
 
 Definition of done for v4.0: fork live on the new DB, smoke suite green, role fix deployed, password reset usable with echoed codes in dev.
 
