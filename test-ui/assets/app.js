@@ -41,6 +41,13 @@ const Store = {
     localStorage.removeItem('uas_avatar')
     localStorage.removeItem('uas_avatar_display')
     localStorage.removeItem('uas_default_key')
+    localStorage.removeItem('uas_admin_level')
+  },
+  /** v4.1: the signed-in user's admin level (owner | admin | readonly), '' when not an admin */
+  get adminLevel() { return localStorage.getItem('uas_admin_level') || '' },
+  set adminLevel(v) {
+    if (v) localStorage.setItem('uas_admin_level', v)
+    else localStorage.removeItem('uas_admin_level')
   },
 }
 
@@ -166,13 +173,27 @@ function captureTokens(data) {
 
 /** Fetch the signed-in user's profile (avatar) from the API. */
 async function loadProfile() {
-  if (!Store.token) { Store.avatar = ''; Store.avatarDisplay = ''; renderTokenBar(); return null }
+  if (!Store.token) { Store.avatar = ''; Store.avatarDisplay = ''; Store.adminLevel = ''; renderTokenBar(); return null }
   const r = await api('GET', '/api/v1/profile/me')
   if (r.status === 200) {
     Store.avatar = r.data?.avatar_url || ''
     Store.avatarDisplay = r.data?.avatar_display_url || ''
     if (r.data?.user?.email) Store.email = r.data.user.email
   }
+  loadAdminLevel() // one extra cheap call: shows the owner/admin/readonly pill
+  renderTokenBar()
+  return r
+}
+
+/**
+ * v4.1: resolve the signed-in user's admin level for the token-bar pill.
+ * A 403 just means "not an admin" — the endpoint is the single source of
+ * truth, so this never guesses from localStorage alone on a fresh login.
+ */
+async function loadAdminLevel() {
+  if (!Store.token) { Store.adminLevel = ''; return null }
+  const r = await api('GET', '/api/v1/admin/me')
+  Store.adminLevel = r.status === 200 ? (r.data?.admin?.level || '') : ''
   renderTokenBar()
   return r
 }
@@ -250,6 +271,23 @@ function renderTokenBar() {
     if (who) who.textContent = 'guest'
     if (av) { av.innerHTML = ''; av.style.display = 'none' }
   }
+  // v4.1: owner/admin/readonly pill (only rendered for admins).
+  // DOM-built, not innerHTML: the level string comes from the API and is
+  // whitelisted here so an unexpected value can never inject markup.
+  const pillSlot = document.getElementById('token-level')
+  if (pillSlot) {
+    const level = Store.adminLevel
+    if (['owner', 'admin', 'readonly'].includes(level)) {
+      const pill = document.createElement('span')
+      pill.className = `level-pill level-${level}`
+      pill.textContent = level
+      pillSlot.replaceChildren(pill)
+      pillSlot.style.display = ''
+    } else {
+      pillSlot.replaceChildren()
+      pillSlot.style.display = 'none'
+    }
+  }
 }
 
 /** Build the standard sticky topbar + token bar; call on DOMContentLoaded. */
@@ -275,7 +313,7 @@ function renderChrome(active) {
       <div class="brand-mark">UAS</div>
       <div>
         <div class="brand-text">Universal API Server</div>
-        <div class="brand-sub">v3.7 test console</div>
+        <div class="brand-sub">v4.1 test console</div>
       </div>
     </a>
     <nav class="topnav">
@@ -290,6 +328,7 @@ function renderChrome(active) {
     <span class="token-dot" id="token-dot"></span>
     <span class="label">Session</span>
     <span class="token-chip empty" id="token-chip"></span>
+    <span id="token-level" style="display:none;flex:none" title="Your admin level"></span>
     <span id="token-avatar" style="display:none;flex:none"></span>
     <span class="small muted" id="token-who">guest</span>
     <span class="spacer"></span>
@@ -316,7 +355,7 @@ function renderChrome(active) {
   document.body.appendChild(toasts)
 
   const foot = document.createElement('footer')
-  foot.innerHTML = 'Built with <span class="heart">♥</span> for Temiloluwa — Universal API Server v3.7 · Hono + Cloudflare Workers + D1'
+  foot.innerHTML = 'Built with <span class="heart">♥</span> for Temiloluwa — Universal API Server v4.1 · Hono + Cloudflare Workers + D1'
   document.body.appendChild(foot)
 
   renderTokenBar()

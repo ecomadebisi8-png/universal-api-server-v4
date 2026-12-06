@@ -14,7 +14,7 @@
 
   <section class="hero">
     <h1>Auth <span class="grad">module</span></h1>
-    <p>Register, login, token rotation, logout, password change and OTP. Successful logins capture tokens into the session bar automatically.</p>
+    <p>Register, login, token rotation, logout, password change, password reset, per-device sessions and account deletion. Successful logins capture tokens into the session bar automatically — and every password-changing action signs the current device out, because the server now kills access tokens the moment the password changes.</p>
   </section>
 
   <div class="grid two">
@@ -64,7 +64,7 @@
     <!-- Logout -->
     <div class="card">
       <div class="card-title">🚪 Logout</div>
-      <div class="card-desc">POST /api/v1/auth/logout — kills one refresh token · /logout-all — kills every session for the user.</div>
+      <div class="card-desc">POST /api/v1/auth/logout — kills one refresh token · /logout-all — kills every session for the user, refresh tokens AND access tokens.</div>
       <div class="field"><label>Refresh token</label><textarea class="input" id="lo-token" rows="2"></textarea></div>
       <div class="row">
         <button class="btn" onclick="logout()">Logout this token</button>
@@ -75,7 +75,7 @@
     <!-- Change password -->
     <div class="card">
       <div class="card-title">🛡️ Change password</div>
-      <div class="card-desc">POST /api/v1/auth/change-password — revokes all refresh tokens. Same as old → 400. Min 8 chars.</div>
+      <div class="card-desc">POST /api/v1/auth/change-password — kills every session (refresh tokens AND access tokens, via the token version). Same as old → 400. Min 8 chars. Bad input gets a 400 naming the exact field.</div>
       <div class="field"><label>Current password</label><input class="input" id="cp-current" type="text"></div>
       <div class="field"><label>New password</label><input class="input" id="cp-new" type="text"></div>
       <button class="btn primary" onclick="changePassword()">Change password</button>
@@ -93,23 +93,66 @@
       </div>
     </div>
 
-    <!-- Module map -->
-    <div class="card">
-      <div class="card-title">🗺️ Endpoint map</div>
-      <div class="card-desc">Everything in this module:</div>
-      <div class="endpoint-terms">
-        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/register</span></div>
-        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/login</span></div>
-        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/refresh</span></div>
-        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/logout</span></div>
-        <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/auth/me</span></div>
-        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/change-password</span></div>
-        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/logout-all</span></div>
-        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/send-otp</span></div>
-        <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/verify-otp</span></div>
+    <!-- Password reset -->
+        <div class="card">
+          <div class="card-title">🔐 Password reset</div>
+          <div class="card-desc">POST /api/v1/auth/forgot → POST /api/v1/auth/reset. Forgot answers the same for every email (no user enumeration) and echoes the code while DEV_OTP_ECHO is on; the reset kills every session instantly.</div>
+          <div class="field"><label>Email</label><input class="input" id="fr-email" placeholder="you@example.com"></div>
+          <div class="row">
+            <button class="btn" onclick="forgot()">Send reset code</button>
+            <span class="hint" style="align-self:center">10-min code, single use, 5 attempts</span>
+          </div>
+          <div class="divider"></div>
+          <div class="field"><label>Code</label><input class="input" id="fr-code" placeholder="6-digit code (auto-filled when echoed)"></div>
+          <div class="field"><label>New password</label><input class="input" id="fr-new" type="text" placeholder="min 8 characters"></div>
+          <button class="btn primary" onclick="resetPassword()">Reset & sign out everywhere</button>
+        </div>
+
+        <!-- Sessions -->
+        <div class="card">
+          <div class="card-title">📱 Your sessions</div>
+          <div class="card-desc">GET /api/v1/auth/sessions · DELETE /api/v1/auth/sessions/:id — every login is a device row (labelled by browser UA); sign one out without touching the others.</div>
+          <div class="row">
+            <button class="btn primary" onclick="loadSessions()">Load my devices</button>
+          </div>
+          <div class="record-grid" id="sessions-grid"><div class="console-empty">// load sessions to see your device cards</div></div>
+          <div class="divider"></div>
+          <div class="row">
+            <input class="input" id="ss-id" placeholder="session id to sign out">
+            <button class="btn danger" style="flex:none" onclick="revokeSession()">Sign out device</button>
+          </div>
+        </div>
+
+        <!-- Delete account -->
+        <div class="card">
+          <div class="card-title">⚠️ Delete account</div>
+          <div class="card-desc">DELETE /api/v1/auth/account — password confirm, then a cascade erases keys, sessions, conversations, webhooks and admin grants. Owners are refused (the server cannot lock itself out).</div>
+          <div class="field"><label>Confirm with your password</label><input class="input" id="da-password" type="text"></div>
+          <button class="btn danger" onclick="deleteAccount()">Permanently delete my account</button>
+        </div>
+
+        <!-- Module map -->
+        <div class="card">
+          <div class="card-title">🗺️ Endpoint map</div>
+          <div class="card-desc">Everything in this module:</div>
+          <div class="endpoint-terms">
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/register</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/login</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/refresh</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/logout</span></div>
+            <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/auth/me</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/change-password</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/logout-all</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/send-otp</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/verify-otp</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/forgot</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/auth/reset</span></div>
+            <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/auth/sessions</span></div>
+            <div class="endpoint"><span class="chip delete">DEL</span><span class="path">/api/v1/auth/sessions/:id</span></div>
+            <div class="endpoint"><span class="chip delete">DEL</span><span class="path">/api/v1/auth/account</span></div>
+          </div>
+        </div>
       </div>
-    </div>
-  </div>
 
   <div class="card">
     <div class="card-title">📡 Response console</div>
@@ -128,7 +171,14 @@
 </div>
 <script src="assets/app.js"></script>
 <script>
-  function clearConsole() { document.getElementById('console').innerHTML = '<div class="console-empty">// responses appear here</div>' }
+  /* Safe by construction: static placeholder via textContent. */
+  function clearConsole() {
+    const body = document.getElementById('console')
+    const empty = document.createElement('div')
+    empty.className = 'console-empty'
+    empty.textContent = '// responses appear here'
+    body.replaceChildren(empty)
+  }
   const g = (id) => document.getElementById(id).value.trim()
 
   async function register() {
@@ -220,6 +270,78 @@
     const r = await api('POST', '/api/v1/auth/verify-otp', body)
     consoleLog('console', 'POST', '/api/v1/auth/verify-otp', r)
     captureTokens(r.data)
+  }
+
+  /* -- v4.1: password reset -- */
+  async function forgot() {
+    const email = g('fr-email') || g('lg-email') || g('ot-email')
+    if (!email) return toast('err', 'Missing email', 'Type the account email first')
+    const r = await api('POST', '/api/v1/auth/forgot', { email })
+    consoleLog('console', 'POST', '/api/v1/auth/forgot', r)
+    if (r.data?.otp_code) {
+      document.getElementById('fr-code').value = r.data.otp_code
+      toast('ok', 'Code echoed (dev mode)', r.data.message || 'Paste it into the reset card')
+    } else {
+      toast('ok', 'Reset code sent', r.data?.message || 'If the account exists, the code is on its way')
+    }
+  }
+  async function resetPassword() {
+    const email = g('fr-email') || g('lg-email') || g('ot-email')
+    const code = g('fr-code')
+    const newPassword = g('fr-new')
+    if (!email || !code || !newPassword) return toast('err', 'Missing fields', 'Email, code and new password required')
+    if (newPassword.length < 8) return toast('err', 'Too short', 'New password must be at least 8 characters')
+    const r = await api('POST', '/api/v1/auth/reset', { email, code, new_password: newPassword })
+    consoleLog('console', 'POST', '/api/v1/auth/reset', r)
+    if (r.status === 200) {
+      Store.clearSession(); renderTokenBar()
+      document.getElementById('lg-email').value = email
+      document.getElementById('lg-password').value = newPassword
+      toast('ok', 'Password reset', 'Every session was signed out — the login form now holds the new password')
+    } else if (r.status === 401) {
+      toast('err', 'Code rejected', 'Wrong, expired or already-used code — send a fresh one')
+    } else if (r.status === 400) {
+      const fields = (r.data?.issues ?? []).map((i) => `${i.path}: ${i.message}`).join(' · ')
+      toast('err', 'Invalid input', fields || r.data?.error || 'Check the fields')
+    }
+  }
+
+  /* -- v4.1: sessions -- */
+  async function loadSessions() {
+    const r = await api('GET', `/api/v1/auth/sessions${Store.refresh ? `?refresh_token=${encodeURIComponent(Store.refresh)}` : ''}`)
+    consoleLog('console', 'GET', '/api/v1/auth/sessions', r)
+    const rows = Array.isArray(r.data?.sessions) ? r.data.sessions : []
+    renderCards('sessions-grid', rows, [
+      { label: 'device', get: (s) => s.label || 'unknown device' },
+      { label: 'started', get: (s) => fmtA(s.created_at) },
+      { label: 'expires', get: (s) => fmtA(s.expires_at) },
+      { label: 'this device', get: (s) => s.current ? 'YES' : '', color: (s) => s.current ? 'var(--green)' : 'var(--muted)' },
+      { label: 'session id', key: 'id', mono: true, copy: true },
+    ])
+  }
+  async function revokeSession() {
+    const id = g('ss-id')
+    if (!id) return toast('err', 'No session id', 'Load devices and copy a session id')
+    const r = await api('DELETE', `/api/v1/auth/sessions/${id}`)
+    consoleLog('console', 'DELETE', '/api/v1/auth/sessions/' + id, r)
+    if (r.status === 200) { toast('ok', 'Device signed out', ''); loadSessions() }
+    else if (r.status === 404) toast('err', 'Not found', 'No live session with that id')
+  }
+
+  /* -- v4.1: self-serve account deletion -- */
+  async function deleteAccount() {
+    const password = g('da-password')
+    if (!password) return toast('err', 'Missing password', 'Confirm with your password first')
+    const r = await api('DELETE', '/api/v1/auth/account', { password })
+    consoleLog('console', 'DELETE', '/api/v1/auth/account', r)
+    if (r.status === 200) {
+      Store.clearSession(); renderTokenBar()
+      toast('ok', 'Account deleted', r.data?.note || 'Everything tied to it is erased')
+    } else if (r.status === 401) {
+      toast('err', 'Wrong password', 'The account was NOT deleted')
+    } else if (r.status === 409) {
+      toast('err', 'Owner account', r.data?.error || 'Owners cannot self-delete')
+    }
   }
 
   // prefill refresh fields from the session on load

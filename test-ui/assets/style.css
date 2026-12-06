@@ -336,6 +336,15 @@ textarea.input { resize: vertical; min-height: 72px; }
 }
 .pill.green { color: var(--green); border-color: rgba(52,211,153,0.3); background: rgba(52,211,153,0.08); }
 .pill.red { color: var(--red); border-color: rgba(248,113,113,0.3); background: rgba(248,113,113,0.08); }
+
+/* ---------- v4.1 admin level pill (token bar + admin page) ---------- */
+.level-pill {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;
+  padding: 3px 9px; border-radius: 999px; flex: none; white-space: nowrap;
+}
+.level-pill.level-owner   { color: var(--amber); background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.35); }
+.level-pill.level-admin   { color: var(--cyan);  background: rgba(34,211,238,0.12); border: 1px solid rgba(34,211,238,0.35); }
+.level-pill.level-readonly { color: var(--muted); background: rgba(139,155,184,0.1); border: 1px solid var(--border-strong); }
 .divider { height: 1px; background: var(--border); margin: 16px 0; border: none; }
 .mono { font-family: var(--mono); }
 .muted { color: var(--muted); }
