@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Admin (owner-only) — Universal API Server v4</title>
+<title>Admin console — Universal API Server v4</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,22 +14,22 @@
 
   <section class="hero">
     <h1>Admin <span class="grad">console</span></h1>
-    <p>Owner-only. A valid session token must belong to an email in the server's <span class="mono">ADMIN_EMAILS</span> list — currently <span class="mono">ecomadebisi8@gmail.com</span> and <span class="mono">adebisitemiloluwa8@gmail.com</span>. Everyone else gets 401 (no token) or 403 (valid user, not admin).</p>
+    <p>Three access levels, resolved per request: <strong class="mono">owner</strong> (the emails in the server's <span class="mono">ADMIN_EMAILS</span> list — full powers and the ONLY ones who can mint or revoke admins), <strong class="mono">admin</strong> (full powers granted by the owner) and <strong class="mono">readonly</strong> (partial access: reads only — no logs, no writes, no grants). Your level shows below once you identify. Grants live in the <span class="mono">admins</span> table, so promoting someone needs no redeploy.</p>
   </section>
 
   <div class="card">
     <div class="card-title">👑 Who am I</div>
-    <div class="card-desc">GET /api/v1/admin/me — the friendliest way to check whether your session is the owner's.</div>
-    <div class="row">
-      <button class="btn primary" onclick="adminMe()">Check admin identity</button>
-      <button class="btn ghost" onclick="adminMeNoAuth()">No token (401)</button>
-    </div>
-    <div class="hint">Seeing <span class="mono">403 Forbidden: admin access only</span>? Your logged-in account isn't in ADMIN_EMAILS. Register with one of the owner emails first.</div>
+        <div class="card-desc">GET /api/v1/admin/me — your session + your level. <span id="me-level-badge" class="level-badge" style="display:none"></span></div>
+        <div class="row">
+          <button class="btn primary" onclick="adminMe()">Check admin identity</button>
+          <button class="btn ghost" onclick="adminMeNoAuth()">No token (401)</button>
+        </div>
+        <div class="hint"><span class="mono">403 not_admin</span> = your account has no grant. <span class="mono">403 admin_readonly</span> = you are a readonly admin and the action needs a full admin. <span class="mono">403 owner_only</span> = only the owner can do that.</div>
   </div>
 
   <div class="card">
     <div class="card-title">📊 Live stats</div>
-    <div class="card-desc">GET /api/v1/admin/stats — counts across users, keys, sessions, logs, items, pending OTPs, throttled IPs.</div>
+    <div class="card-desc">GET /api/v1/admin/stats — counts across users, keys, sessions, logs, items, pending OTPs, throttled IPs, admin grants. Any level may read.</div>
     <button class="btn primary" onclick="adminStats()">Refresh stats</button>
     <div class="divider"></div>
     <div class="grid three" id="stats-grid" style="display:none">
@@ -40,13 +40,41 @@
       <div class="stat"><div class="k">Items</div><div class="v green" id="st-items">0</div></div>
       <div class="stat"><div class="k">Pending OTPs</div><div class="v green" id="st-otp">0</div></div>
       <div class="stat"><div class="k">Throttled IPs</div><div class="v" id="st-rl" style="color:var(--red)">0</div></div>
-      <div class="stat"><div class="k">Server version</div><div class="v" id="st-ver" style="font-size:19px">—</div></div>
+            <div class="stat"><div class="k">Admin grants</div><div class="v" id="st-admins">0</div></div>
+            <div class="stat"><div class="k">Server version</div><div class="v" id="st-ver" style="font-size:19px">—</div></div>
     </div>
   </div>
 
   <div class="card">
-    <div class="card-title">📜 Request logs</div>
-    <div class="card-desc">GET /api/v1/admin/logs?limit=N — newest first, capped at 500.</div>
+      <div class="card-title">🛡️ Admin grants</div>
+      <div class="card-desc">GET /api/v1/admin/admins (any level reads) · POST (owner only) · DELETE /:id (owner only). Minted admins are either <strong>admin</strong> (full powers) or <strong class="mono">readonly</strong> (reads only — no logs, no writes, nothing sensitive). The grantee must be a registered account.</div>
+      <div class="row">
+        <button class="btn primary" onclick="loadAdmins()">Load grants</button>
+      </div>
+      <div class="owners-line" id="owners-line" style="display:none">
+        <span class="owners-label">Owners (ADMIN_EMAILS, cannot be granted or revoked):</span>
+        <span class="mono" id="owners-list"></span>
+      </div>
+      <div class="record-grid" id="admins-grid"><div class="console-empty">// load grants to see the cards</div></div>
+      <div class="divider"></div>
+      <div class="row">
+        <input class="input" id="ad-email" placeholder="user email (must be registered)">
+        <select class="input" id="ad-role" style="max-width:150px">
+          <option value="readonly">readonly (partial)</option>
+          <option value="admin">admin (full)</option>
+        </select>
+        <button class="btn" style="flex:none" onclick="grantAdmin()">Grant</button>
+      </div>
+      <div class="row">
+        <input class="input" id="ad-revoke-id" placeholder="grant id to revoke">
+        <button class="btn ghost" style="flex:none" onclick="revokeAdmin()">Revoke grant</button>
+      </div>
+      <div class="hint">Only the owner can mint or revoke — anyone else gets <span class="mono">403 owner_only</span>, even a full admin. Revoking takes effect on that admin's next request.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">📜 Request logs</div>
+    <div class="card-desc">GET /api/v1/admin/logs?limit=N — newest first, capped at 500. Logs carry IPs, so <strong>full admins and the owner only</strong> — a readonly admin gets <span class="mono">403 admin_readonly</span> here.</div>
     <div class="row">
       <button class="btn primary" onclick="adminLogs()">Load logs</button>
       <input class="input" id="lg-limit" value="25" style="max-width:110px">
@@ -56,7 +84,7 @@
 
   <div class="card">
     <div class="card-title">👥 Users & roles</div>
-    <div class="card-desc">GET /api/v1/admin/users · POST /api/v1/admin/users/:id/role — role is 'admin' or 'user'. Changes take effect on that user's next login (the role is baked into issued tokens). Click an ID to copy it.</div>
+    <div class="card-desc">GET /api/v1/admin/users · POST /api/v1/admin/users/:id/role — the legacy <span class="mono">users.role</span> column is display-only; admin access comes from the grants card above. A role change also kills that user's sessions instantly (refresh tokens + token version). Click an ID to copy it.</div>
     <div class="row">
       <button class="btn primary" onclick="adminUsers()">Load users</button>
     </div>
@@ -78,8 +106,11 @@
       <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/me</span></div>
       <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/stats</span></div>
       <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/logs</span></div>
-      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/users</span></div>
-      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/users/:id/role</span></div>
+            <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/users</span></div>
+            <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/admins</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/admins</span></div>
+            <div class="endpoint"><span class="chip delete">DEL</span><span class="path">/api/v1/admin/admins/:id</span></div>
+            <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/users/:id/role</span></div>
     </div>
   </div>
 
@@ -94,10 +125,26 @@
   </div>
 
 </div>
+<style>
+  .level-badge { display:inline-block; margin-left:8px; padding:2px 10px; border-radius:99px; font-size:12px; font-weight:700; letter-spacing:.4px; text-transform:uppercase; vertical-align:middle }
+  .level-badge.owner { background:rgba(250,204,21,.14); color:#facc15; border:1px solid rgba(250,204,21,.35) }
+  .level-badge.admin { background:rgba(34,211,238,.14); color:#22d3ee; border:1px solid rgba(34,211,238,.35) }
+  .level-badge.readonly { background:rgba(148,163,184,.14); color:var(--muted); border:1px solid var(--border) }
+  .owners-line { margin:10px 0 4px; font-size:13px }
+  .owners-label { color:var(--muted); margin-right:8px }
+</style>
 <script src="assets/app.js"></script>
 <script>
-  function clearConsole() { document.getElementById('console').innerHTML = '<div class="console-empty">// responses appear here</div>' }
-  const g = (id) => (document.getElementById(id)?.value || '').trim()
+  /* Safe by construction: the placeholder is a static string set with
+       textContent, so no untrusted content ever passes through innerHTML. */
+    function clearConsole() {
+      const body = document.getElementById('console')
+      const empty = document.createElement('div')
+      empty.className = 'console-empty'
+      empty.textContent = '// responses appear here'
+      body.replaceChildren(empty)
+    }
+    const g = (id) => (document.getElementById(id)?.value || '').trim()
 
   function showStats(counts, version) {
     document.getElementById('stats-grid').style.display = ''
@@ -108,30 +155,58 @@
     document.getElementById('st-items').textContent = counts.items ?? 0
     document.getElementById('st-otp').textContent = counts.pending_otp ?? 0
     document.getElementById('st-rl').textContent = counts.rate_limited_ips ?? 0
-    document.getElementById('st-ver').textContent = version || '—'
-  }
+        document.getElementById('st-admins').textContent = counts.admins ?? 0
+        document.getElementById('st-ver').textContent = version || '—'
+      }
+
+      function showLevel(level) {
+        const badge = document.getElementById('me-level-badge')
+        if (!level) { badge.style.display = 'none'; return }
+        badge.style.display = ''
+        badge.className = `level-badge ${level}`
+        badge.textContent = level
+      }
+
+      function explain403(where, r) {
+        if (r.status !== 403) return
+        const code = r.data?.code
+        if (code === 'admin_readonly') toast('err', 'Read-only admin', `${where} needs a full admin — your grant is read-only`)
+        else if (code === 'owner_only') toast('err', 'Owner only', `${where} is reserved for the ADMIN_EMAILS owner`)
+        else toast('err', 'Not an admin', 'Your account has no admin grant')
+      }
 
   async function adminMe() {
-    const r = await api('GET', '/api/v1/admin/me')
-    consoleLog('console', 'GET', '/api/v1/admin/me', r)
-  }
-  async function adminMeNoAuth() {
-    const r = await api('GET', '/api/v1/admin/me', null, { noAuth: true })
-    consoleLog('console', 'GET', '/api/v1/admin/me (no token)', r)
-  }
-  async function adminStats() {
-    const r = await api('GET', '/api/v1/admin/stats')
-    consoleLog('console', 'GET', '/api/v1/admin/stats', r)
-    if (r.status === 200 && r.data?.counts) showStats(r.data.counts, r.data.server?.version)
-  }
+      const r = await api('GET', '/api/v1/admin/me')
+      consoleLog('console', 'GET', '/api/v1/admin/me', r)
+      if (r.status === 200) {
+        showLevel(r.data?.admin?.level)
+        toast('ok', `Level: ${r.data?.admin?.level || '?'}`, r.data?.admin?.email || '')
+      } else {
+        showLevel(null)
+        explain403('/admin/me', r)
+        if (r.status === 401) toast('err', '401', 'Log in first (auth.html), or the token expired')
+      }
+    }
+    async function adminMeNoAuth() {
+      const r = await api('GET', '/api/v1/admin/me', null, { noAuth: true })
+      consoleLog('console', 'GET', '/api/v1/admin/me (no token)', r)
+      showLevel(null)
+    }
+    async function adminStats() {
+      const r = await api('GET', '/api/v1/admin/stats')
+      consoleLog('console', 'GET', '/api/v1/admin/stats', r)
+      if (r.status === 200 && r.data?.counts) showStats(r.data.counts, r.data.server?.version)
+      else explain403('/admin/stats', r)
+    }
   async function adminLogs() {
     const limit = g('lg-limit') || '25'
     const r = await api('GET', `/api/v1/admin/logs?limit=${limit}`)
-    consoleLog('console', 'GET', '/api/v1/admin/logs', r)
-    const rows = r.data && (r.data.logs || r.data)
-    renderCards('logs-grid', Array.isArray(rows) ? rows : [], [
-      { label: 'method', get: (l) => `${l.method || ''}`.trim(), color: (l) => l.status >= 400 ? 'var(--red)' : 'var(--green)' },
-      { label: 'path', get: (l) => `${l.path || ''}${l.status ? '  →  ' + l.status : ''}` },
+        consoleLog('console', 'GET', '/api/v1/admin/logs', r)
+        explain403('/admin/logs', r)
+        const rows = r.data && (r.data.logs || r.data)
+        renderCards('logs-grid', Array.isArray(rows) ? rows : [], [
+          { label: 'method', get: (l) => `${l.method || ''}`.trim(), color: (l) => l.status >= 400 ? 'var(--red)' : 'var(--green)' },
+          { label: 'path', get: (l) => `${l.endpoint || ''}${l.status ? '  →  ' + l.status : ''}` },
       { label: 'time', get: (l) => fmtTs(l.created_at) },
       { label: 'ip', key: 'ip', mono: true, copy: true },
     ])
@@ -148,13 +223,58 @@
     ])
   }
   async function changeRole() {
-    const id = g('rl-id')
-    const role = document.getElementById('rl-role').value
-    if (!id) return toast('err', 'No user id', 'Load users and copy an id, or paste one')
-    const r = await api('POST', `/api/v1/admin/users/${id}/role`, { role })
-    consoleLog('console', 'POST', '/api/v1/admin/users/' + id + '/role', r)
-    if (r.status === 200) { toast('ok', 'Role updated', `User is now '${role}'`); adminUsers() }
-  }
+      const id = g('rl-id')
+      const role = document.getElementById('rl-role').value
+      if (!id) return toast('err', 'No user id', 'Load users and copy an id, or paste one')
+      const r = await api('POST', `/api/v1/admin/users/${id}/role`, { role })
+      consoleLog('console', 'POST', '/api/v1/admin/users/' + id + '/role', r)
+      if (r.status === 200) { toast('ok', 'Role updated', `User is now '${role}' — their sessions were signed out`); adminUsers() }
+      else explain403('Role changes', r)
+    }
+    async function loadAdmins() {
+      const r = await api('GET', '/api/v1/admin/admins')
+      consoleLog('console', 'GET', '/api/v1/admin/admins', r)
+      const owners = r.data?.owners || []
+      if (owners.length) {
+        document.getElementById('owners-line').style.display = ''
+        document.getElementById('owners-list').textContent = owners.join(', ')
+      }
+      const rows = Array.isArray(r.data?.admins) ? r.data.admins : []
+      renderCards('admins-grid', rows, [
+        { label: 'email', key: 'email' },
+        { label: 'role', get: (a) => (a.role || '').toUpperCase(), color: (a) => a.role === 'readonly' ? 'var(--muted)' : 'var(--cyan)' },
+        { label: 'granted by', get: (a) => a.granted_by || '—' },
+        { label: 'created', get: (a) => fmtTs(a.created_at) },
+        { label: 'grant id', key: 'id', mono: true, copy: true },
+      ])
+    }
+    async function grantAdmin() {
+      const email = g('ad-email')
+      if (!email) return toast('err', 'No email', 'The grantee must be a registered account')
+      const role = document.getElementById('ad-role').value
+      const r = await api('POST', '/api/v1/admin/admins', { email, role })
+      consoleLog('console', 'POST', '/api/v1/admin/admins', r)
+      if (r.status === 201) {
+        toast('ok', role === 'readonly' ? 'Readonly admin granted' : 'Full admin granted', r.data?.note || email)
+        document.getElementById('ad-email').value = ''
+        loadAdmins()
+      } else if (r.status === 404) {
+        toast('err', 'No account', 'That email has no account yet — they must register first')
+      } else if (r.status === 409) {
+        toast('err', 'Already an owner', 'That email is in ADMIN_EMAILS and is already full')
+      } else {
+        explain403('Minting admins', r)
+      }
+    }
+    async function revokeAdmin() {
+      const id = g('ad-revoke-id')
+      if (!id) return toast('err', 'No grant id', 'Load grants and copy a grant id, or paste one')
+      const r = await api('DELETE', `/api/v1/admin/admins/${id}`)
+      consoleLog('console', 'DELETE', '/api/v1/admin/admins/' + id, r)
+      if (r.status === 200) { toast('ok', 'Grant revoked', r.data?.note || ''); document.getElementById('ad-revoke-id').value = ''; loadAdmins() }
+      else if (r.status === 404) toast('err', 'Not found', 'No grant with that id')
+      else explain403('Revoking admins', r)
+    }
   /** Short, readable timestamp: 20 Nov 2026, 07:22 */
   function fmtTs(ts) {
     if (!ts) return '—'
