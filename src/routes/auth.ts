@@ -137,6 +137,19 @@ auth.post('/login', async (c) => {
     return c.json({ error: 'Invalid credentials' }, 401)
   }
 
+  // v4.2: a suspended or banned account cannot log in at all (admins move
+  // accounts between states and kill their sessions in the same action).
+  const accountStatus = user.status ?? 'active'
+  if (accountStatus !== 'active') {
+    return c.json(
+      {
+        error: accountStatus === 'banned' ? 'This account is banned' : 'This account is suspended',
+        code: `account_${accountStatus}`,
+      },
+      403
+    )
+  }
+
   const accessToken = await generateAccessToken({ sub: user.id, email: user.email, role: user.role, pv: user.token_version }, c.env.JWT_SECRET)
   const refreshToken = await generateRefreshToken({ sub: user.id, email: user.email }, c.env.JWT_SECRET)
   const refreshHash = await hashApiKey(refreshToken)

@@ -11,11 +11,33 @@ const RUN = 't4' + Date.now().toString(36)
 
 let passed = 0, failed = 0
 const failures = []
+/**
+ * The live limiter is 100 req/min per IP. This suite runs ~120 calls, so
+ * without pacing a mid-run 429 cascades into bogus failures. Sleeps split the
+ * run across two one-minute windows.
+ */
+async function pace(ms, note = '') {
+  if (note) console.log(`  … pacing ${ms}ms ${note}`)
+  await new Promise((r) => setTimeout(r, ms))
+}
 function ok(name, cond, detail = '') {
   if (cond) { passed++; console.log(`  ✅ ${name}`) }
   else { failed++; failures.push(name); console.log(`  ❌ ${name}${detail ? ' — ' + detail : ''}`) }
 }
+/**
+ * Limiter courtesy: the live server caps at 100 requests/minute per IP and
+ * this suite runs ~125. Past request 40 every call waits ~0.9s, so no
+ * one-minute window ever sees the cap (without this, mid-suite logins start
+ * 429ing and whole sections fail in a cascade).
+ */
+let reqCount = 0
+async function throttle() {
+  reqCount += 1
+  if (reqCount > 40) await new Promise((r) => setTimeout(r, 900))
+}
+
 async function req(method, path, { token, apiKey, body } = {}) {
+  await throttle()
   const headers = { 'Content-Type': 'application/json' }
   if (token) headers['Authorization'] = `Bearer ${token}`
   if (apiKey) headers['X-API-Key'] = apiKey
@@ -32,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.1.0', r.data?.version === '4.1.0', `got ${r.data?.version}`)
+  ok('version is 4.2.0', r.data?.version === '4.2.0', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -123,7 +145,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.1.0', r.status === 200 && spec?.info?.version === '4.1.0', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.2.0', r.status === 200 && spec?.info?.version === '4.2.0', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -152,8 +174,8 @@ async function main() {
   } else {
     ok('signed display url returned', false, 'no avatar_display_url')
   }
-  const rawRes = await fetch(String(upData.avatar_url ?? ''))
-  ok('raw object url is private (401/403, not public)', rawRes.status === 401 || rawRes.status === 403, `got ${rawRes.status}`)
+  const rawRes = upData.avatar_url ? await fetch(upData.avatar_url) : null
+  ok('raw object url is private (401/403, not public)', !!rawRes && (rawRes.status === 401 || rawRes.status === 403), `got ${rawRes?.status ?? 'no url'}`)
   r = await req('DELETE', '/api/v1/profile/avatar', { token })
   ok('avatar delete 200', r.status === 200, `got ${r.status}`)
 
@@ -185,6 +207,7 @@ async function main() {
 
   /* -- 12. sessions (list + revoke one device) -- */
   console.log('— sessions (v4.1)')
+  await pace(22000, 'split the run across a fresh rate-limit window')
   const sessEmail = `${RUN}sess@example.com`
   r = await req('POST', '/api/v1/auth/register', { body: { email: sessEmail, password: 'SessPass-123' } })
   const sessToken = r.data?.access_token
@@ -198,14 +221,20 @@ async function main() {
   ok('sessions carry a device label', sessions.every((s) => typeof s.label === 'string' && s.label.length > 0))
   r = await req('GET', `/api/v1/auth/sessions?refresh_token=${encodeURIComponent(sessRefresh2)}`, { token: sessToken2 })
   ok('current session is flagged', (r.data?.sessions ?? []).some((s) => s.current === true), JSON.stringify((r.data?.sessions ?? []).map((s) => s.current)))
-  const other = sessions.find((s) => s.current !== true)
-  if (other) {
-    r = await req('DELETE', `/api/v1/auth/sessions/${other.id}`, { token: sessToken })
+  // Use the FLAGGED list: exactly one row is current (the login session), so
+  // the other row is the register session. Revoke it, then prove both
+  // directions: its refresh token is dead, the login one still works.
+  const flagged = r.data?.sessions ?? []
+  const registerSession = flagged.find((s) => s.current !== true) ?? flagged[flagged.length - 1]
+  if (registerSession) {
+    r = await req('DELETE', `/api/v1/auth/sessions/${registerSession.id}`, { token: sessToken })
     ok('revoke one device → 200', r.status === 200, `got ${r.status}`)
-    r = await req('DELETE', `/api/v1/auth/sessions/${other.id}`, { token: sessToken })
+    r = await req('DELETE', `/api/v1/auth/sessions/${registerSession.id}`, { token: sessToken })
     ok('revoking it again → 404', r.status === 404, `got ${r.status}`)
     r = await req('POST', '/api/v1/auth/refresh', { body: { refresh_token: sessRefresh } })
-    ok('surviving refresh token still works after the other device dies', r.status === 200, `got ${r.status}`)
+    ok('the revoked device refresh token is dead', r.status === 401, `got ${r.status}`)
+    r = await req('POST', '/api/v1/auth/refresh', { body: { refresh_token: sessRefresh2 } })
+    ok('the surviving refresh token still works after the other device dies', r.status === 200, `got ${r.status}`)
   }
 
   /* -- 13. self-serve account deletion -- */
@@ -247,7 +276,7 @@ async function main() {
   r = await req('POST', '/api/v1/auth/register', { body: { email: fullEmail, password: 'FullPass-123' } })
   ok('full-admin-to-be registered', r.status === 201)
   const roToken = (await req('POST', '/api/v1/auth/login', { body: { email: roEmail, password: 'RoPass-123' } })).data?.access_token
-  const fullToken = (await req('POST', '/api/v1/auth/login', { body: { email: fullEmail, password: 'FullPass-123' } })).data?.access_token
+  let fullToken = (await req('POST', '/api/v1/auth/login', { body: { email: fullEmail, password: 'FullPass-123' } })).data?.access_token
   ok('both admin candidates logged in', !!roToken && !!fullToken)
 
   r = await req('POST', '/api/v1/admin/admins', { body: { email: roEmail, role: 'readonly' } })
@@ -294,7 +323,7 @@ async function main() {
   ok('full admin CAN change roles (and it kills that user sessions)', r.status === 200, `got ${r.status} ${JSON.stringify(r.data).slice(0, 120)}`)
   r = await req('GET', '/api/v1/admin/stats', { token: roToken })
   ok('after the pv bump the readonly admin old token is dead → 401 token_revoked', r.status === 401 && r.data?.code === 'token_revoked', `got ${r.status}`)
-  const roToken3 = (await req('POST', '/api/v1/auth/login', { body: { email: roEmail, password: 'RoPass-123' } })).data?.access_token
+  let roToken3 = (await req('POST', '/api/v1/auth/login', { body: { email: roEmail, password: 'RoPass-123' } })).data?.access_token
   r = await req('GET', '/api/v1/admin/stats', { token: roToken3 })
   ok('readonly admin re-login works again', r.status === 200, `got ${r.status}`)
 
@@ -316,6 +345,85 @@ async function main() {
   console.log('— admin logs (v4.1)')
   r = await req('GET', '/api/v1/admin/logs?limit=5', { token: ownerToken })
   ok('owner CAN read logs', r.status === 200 && Array.isArray(r.data?.logs), `got ${r.status}`)
+
+  /* -- 17. v4.2: user management (suspend / ban / reactivate / force-logout / delete) -- */
+  console.log('— user management (v4.2)')
+  await pace(22000, 'fresh rate-limit window for the admin-heavy tail')
+  // Section 15 revoked both grants to prove revocation works; re-mint them
+  // here so the v4.2 guards have a live full admin and a live readonly admin.
+  r = await req('POST', '/api/v1/admin/admins', { token: ownerToken, body: { email: fullEmail, role: 'admin' } })
+  ok('owner re-grants the full admin for the v4.2 checks', r.status === 201, `got ${r.status}`)
+  r = await req('POST', '/api/v1/admin/admins', { token: ownerToken, body: { email: roEmail, role: 'readonly' } })
+  ok('owner re-grants the readonly admin for the v4.2 checks', r.status === 201, `got ${r.status}`)
+  fullToken = (await req('POST', '/api/v1/auth/login', { body: { email: fullEmail, password: 'FullPass-123' } })).data?.access_token
+  roToken3 = (await req('POST', '/api/v1/auth/login', { body: { email: roEmail, password: 'RoPass-123' } })).data?.access_token
+  ok('both re-minted admins logged in fresh', !!fullToken && !!roToken3)
+
+  const mgmtEmail = `${RUN}mgmt@example.com`
+  r = await req('POST', '/api/v1/auth/register', { body: { email: mgmtEmail, password: 'MgmtPass-123' } })
+  const mgmtToken = r.data?.access_token
+  ok('managed user registered', r.status === 201 && !!mgmtToken, `got ${r.status}`)
+  r = await req('GET', '/api/v1/admin/users?limit=500', { token: ownerToken })
+  const mgmtUser = (r.data?.users ?? []).find((u) => u.email === mgmtEmail)
+  const mgmtId = mgmtUser?.id
+  ok('user list now carries status', !!mgmtId && typeof mgmtUser.status === 'string', `got ${r.status}`)
+  ok('fresh account is active', mgmtUser?.status === 'active', mgmtUser?.status)
+  const fullUserId = (r.data?.users ?? []).find((u) => u.email === fullEmail)?.id
+  ok('full-admin user id captured for the self-delete check', !!fullUserId)
+
+  r = await req('POST', `/api/v1/admin/users/${mgmtId}/suspend`, { token: ownerToken })
+  ok('suspend → 200', r.status === 200, `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/me', { token: mgmtToken })
+  ok('suspended user old token is dead (pv kill)', r.status === 401 && r.data?.code === 'token_revoked', `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/login', { body: { email: mgmtEmail, password: 'MgmtPass-123' } })
+  ok('suspended user cannot log in (403 account_suspended)', r.status === 403 && r.data?.code === 'account_suspended', `got ${r.status}`)
+
+  r = await req('POST', `/api/v1/admin/users/${mgmtId}/force-logout`, { token: ownerToken })
+  ok('force-logout → 200', r.status === 200, `got ${r.status}`)
+  r = await req('POST', `/api/v1/admin/users/${mgmtId}/reactivate`, { token: ownerToken })
+  ok('reactivate → 200', r.status === 200, `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/login', { body: { email: mgmtEmail, password: 'MgmtPass-123' } })
+  ok('reactivated user logs in again', r.status === 200, `got ${r.status}`)
+
+  r = await req('POST', `/api/v1/admin/users/${mgmtId}/ban`, { token: ownerToken })
+  ok('ban → 200', r.status === 200, `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/login', { body: { email: mgmtEmail, password: 'MgmtPass-123' } })
+  ok('banned user cannot log in (403 account_banned)', r.status === 403 && r.data?.code === 'account_banned', `got ${r.status}`)
+
+  r = await req('POST', `/api/v1/admin/users/${mgmtId}/suspend`, { token: roToken3 })
+  ok('readonly admin cannot suspend → 403 admin_readonly', r.status === 403 && r.data?.code === 'admin_readonly', `got ${r.status}`)
+  // the owner's own user id (from the list) cannot be deleted by anyone
+  const ownerUser = (r.data?.users ?? (await req('GET', '/api/v1/admin/users?limit=500', { token: ownerToken })).data?.users ?? []).find((u) => u.email === ownerEmail)
+  const ownerUserId = ownerUser?.id
+  ok('owner account found in the user list', !!ownerUserId, `got ${ownerUser?.email}`)
+  r = await req('DELETE', `/api/v1/admin/users/${ownerUserId}`, { token: fullToken, body: {} })
+  ok('a full admin cannot delete an owner → 409 target_is_owner', r.status === 409 && r.data?.code === 'target_is_owner', `got ${r.status}`)
+  r = await req('DELETE', `/api/v1/admin/users/${fullUserId}`, { token: fullToken, body: {} })
+  ok('admin cannot delete themselves → 400 cannot_delete_self', r.status === 400 && r.data?.code === 'cannot_delete_self', `got ${r.status}`)
+  r = await req('DELETE', `/api/v1/admin/users/${mgmtId}`, { token: fullToken, body: {} })
+  ok('full admin CAN delete a user → 200', r.status === 200 && r.data?.status === 'user_deleted', `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/login', { body: { email: mgmtEmail, password: 'MgmtPass-123' } })
+  ok('deleted user cannot log in', r.status === 401, `got ${r.status}`)
+  r = await req('DELETE', `/api/v1/admin/users/${mgmtId}`, { token: ownerToken })
+  ok('deleting again → 404', r.status === 404, `got ${r.status}`)
+
+  /* -- 18. v4.2: audit trail + export -- */
+  console.log('— audit & export (v4.2)')
+  r = await req('GET', '/api/v1/admin/audit?limit=5', { token: ownerToken })
+  ok('owner CAN read the audit trail', r.status === 200 && Array.isArray(r.data?.audit), `got ${r.status}`)
+  ok('audit recorded the user management actions', (r.data?.audit ?? []).some((a) => String(a.action).startsWith('user.')), JSON.stringify((r.data?.audit ?? []).slice(0, 3).map((a) => a.action)))
+  r = await req('GET', '/api/v1/admin/audit?limit=5', { token: roToken3 })
+  ok('readonly admin CANNOT read the audit trail → 403 admin_readonly', r.status === 403 && r.data?.code === 'admin_readonly', `got ${r.status}`)
+  r = await req('GET', '/api/v1/admin/export?type=users&format=json', { token: ownerToken })
+  ok('export users JSON → 200 with rows', r.status === 200 && Array.isArray(r.data?.rows), `got ${r.status}`)
+  // CSV is text/csv, so fetch it raw (the JSON helper would swallow the body)
+  const csvRes = await fetch(`${BASE}/api/v1/admin/export?type=users&format=csv`, {
+    headers: { Authorization: `Bearer ${ownerToken}`, Accept: 'text/csv' },
+  })
+  const csvText = await csvRes.text()
+  ok('export users CSV → 200 with headers', csvRes.status === 200 && /^id,email,role,status/.test(csvText), `got ${csvRes.status} ${csvText.slice(0, 60)}`)
+  r = await req('GET', '/api/v1/admin/export?type=bogus', { token: ownerToken })
+  ok('export bad type → 400', r.status === 400, `got ${r.status}`)
 
   /* -- summary -- */
   console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)

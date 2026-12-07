@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.1.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+**v4.2.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile)
@@ -272,12 +272,19 @@ signed URLs minted by the worker (no public bucket).
 |---|---|---|---|
 | GET | `/me` | any level | the calling admin + their level |
 | GET | `/stats` | any level | server-wide counters |
-| GET | `/users` | any level | user list (non-sensitive columns) |
+| GET | `/users` | any level | user list (with status) |
 | GET | `/logs` | owner, admin | request logs — they carry IPs, so readonly is refused |
 | POST | `/users/:id/role` | owner, admin | promote/demote; kills that user's sessions |
+| POST | `/users/:id/suspend` | owner, admin | block login + kill sessions |
+| POST | `/users/:id/ban` | owner, admin | block login + kill sessions (sterner) |
+| POST | `/users/:id/reactivate` | owner, admin | back to active |
+| POST | `/users/:id/force-logout` | owner, admin | sign out every device, account untouched |
+| DELETE | `/users/:id` | owner, admin | delete a user + cascade (owners refused) |
 | GET | `/admins` | any level | owner-minted grants (+ the owner emails) |
 | POST | `/admins` | **owner only** | `{email, role: admin\|readonly}` — mint a grant |
 | DELETE | `/admins/:id` | **owner only** | revoke a grant |
+| GET | `/audit` | owner, admin | the admin audit trail |
+| GET | `/export` | owner, admin | users/items/logs/audit as JSON or CSV |
 
 The three levels: **owner** = the emails in `ADMIN_EMAILS` (full powers, and
 the ONLY ones who can mint or revoke admins); **admin** = full admin powers
@@ -286,6 +293,12 @@ read users, stats and the grants list but every mutating or sensitive route
 answers `403 admin_readonly`. Grants live in the `admins` table, so promoting
 someone needs no env change and no redeploy — and revoking takes effect on
 their next request.
+
+Guard rails everywhere: owners can't be managed or deleted
+(`409 target_is_owner`), no admin deletes their own account
+(`400 cannot_delete_self`), every consequential action lands in the audit
+trail, and `MAINTENANCE_MODE=true` closes the public API (admins, health and
+the auth entry points stay open) while you do the dangerous stuff.
 
 ---
 
@@ -500,9 +513,10 @@ A comment is kept in `src/index.ts`.
 
 ## 9. Data model (D1 tables)
 
-- `users` — identity, PBKDF2 hash, role, `token_version` (the instant session-kill counter, v4.1)
+- `users` — identity, PBKDF2 hash, role, `status` (active/suspended/banned, v4.2), `token_version` (the instant session-kill counter, v4.1)
 - `refresh_tokens` — rotating session tokens (per device, with a device label)
 - `admins` — owner-minted admin grants: email, role (`admin` full / `readonly` partial), granted_by (v4.1)
+- `admin_audit` — who did what to whom, when (v4.2)
 - `otp_codes` — hashed 6-digit codes per email, `purpose` `login` or `reset` (v4.1)
 - `api_keys` — owner-class or `app_id`-scoped, AES-GCM encrypted at rest, per-key usage counters
 - `apps` — user-created application namespaces
@@ -562,8 +576,12 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
 - **v4.1** — ✅ identity: password reset, per-device sessions, token version
   (`pv`) instant kill, owner-minted runtime admins (full + readonly), Zod
   validation, self-serve account deletion — 94/94 live
-- **v4.2+** — export/import, then v4.4: real OTP email delivery via Brevo
-  (flip `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
+- **v4.2** — ✅ admin ops: user management (suspend/ban/reactivate/
+  force-logout/delete), audit trail, data export, maintenance mode — 123/123 live
+- **v4.3+** — auth hardening (login lockout, OTP resend cooldown, refresh-token
+  reuse detection, HIBP password check, per-route rate limits, structured error
+  codes, Turnstile), then v4.4: real OTP email delivery via Brevo (flip
+  `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
   (Hugging Face AutoTrain → `wrangler ai finetune`)
 - **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
   realtime rooms, queues for all background work
@@ -603,7 +621,8 @@ Required environment (wrangler.toml `[vars]` / secrets):
 `JWT_SECRET`, `AES_KEY` (api-key encryption), `B2_KEY_ID` + `B2_APP_KEY` +
 bucket name (avatars), `WEBHOOKS_ENABLED` (kill switch), `ADMIN_EMAILS`
 (the owner list), `DEV_OTP_ECHO` (`true` echoes OTP codes in responses so the
-login/reset flows are usable before email delivery lands in v4.4).
+login/reset flows are usable before email delivery lands in v4.4),
+`MAINTENANCE_MODE` (`true` closes the public API while admins keep working).
 
 ## 16. Repo map
 
@@ -613,7 +632,7 @@ src/version.ts      VERSION + uptime helpers
 src/routes/         one file per module (auth, ai, apps, db, events, webhooks…)
 src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store…
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v4.mjs — 94/94; older suites kept as history) + results files
+tests/              live test suites (test-v4.mjs — 123/123; older suites kept as history) + results files
 examples/           node-usage.mjs + python-usage.py — real usage, end to end
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README

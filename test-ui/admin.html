@@ -91,14 +91,55 @@
     <div class="record-grid" id="users-grid"><div class="console-empty">// load users to see the cards</div></div>
     <div class="divider"></div>
     <div class="row">
-      <input class="input" id="rl-id" placeholder="user id">
-      <select class="input" id="rl-role" style="max-width:140px">
-        <option value="admin">admin</option>
-        <option value="user">user</option>
-      </select>
-      <button class="btn" style="flex:none" onclick="changeRole()">Set role</button>
-    </div>
-  </div>
+          <input class="input" id="rl-id" placeholder="user id">
+          <select class="input" id="rl-role" style="max-width:140px">
+            <option value="admin">admin</option>
+            <option value="user">user</option>
+          </select>
+          <button class="btn" style="flex:none" onclick="changeRole()">Set role</button>
+        </div>
+        <div class="divider"></div>
+        <div class="row">
+          <input class="input" id="um-id" placeholder="user id (from the list above)">
+          <select class="input" id="um-action" style="max-width:170px">
+            <option value="suspend">suspend</option>
+            <option value="ban">ban</option>
+            <option value="reactivate">reactivate</option>
+            <option value="force-logout">force-logout</option>
+          </select>
+          <button class="btn" style="flex:none" onclick="userAction()">Apply</button>
+          <button class="btn danger" style="flex:none" onclick="deleteUser()">Delete user</button>
+        </div>
+        <div class="hint">Suspend/ban block login and sign the user out everywhere · reactivate restores · force-logout only kills sessions · delete erases the account and everything it owns. Owners are refused, and you cannot delete yourself.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">🧾 Audit trail</div>
+        <div class="card-desc">GET /api/v1/admin/audit?limit=N — every consequential admin action (grants, revocations, role changes, user management, exports), newest first. Full admins only.</div>
+        <div class="row">
+          <button class="btn primary" onclick="loadAudit()">Load audit trail</button>
+          <input class="input" id="au-limit" value="20" style="max-width:110px">
+        </div>
+        <div class="record-grid" id="audit-grid"><div class="console-empty">// load the audit trail to see the entries</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">📤 Data export</div>
+        <div class="card-desc">GET /api/v1/admin/export?type=users|items|logs|audit&format=json|csv — full admins only. Exports are recorded in the audit trail themselves.</div>
+        <div class="row">
+          <select class="input" id="ex-type" style="max-width:150px">
+            <option value="users">users</option>
+            <option value="items">items</option>
+            <option value="logs">logs</option>
+            <option value="audit">audit</option>
+          </select>
+          <select class="input" id="ex-format" style="max-width:120px">
+            <option value="json">JSON</option>
+            <option value="csv">CSV</option>
+          </select>
+          <button class="btn primary" style="flex:none" onclick="exportData()">Export</button>
+        </div>
+      </div>
 
   <div class="card">
     <div class="card-title">🗺️ Endpoint map</div>
@@ -111,6 +152,13 @@
             <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/admins</span></div>
             <div class="endpoint"><span class="chip delete">DEL</span><span class="path">/api/v1/admin/admins/:id</span></div>
             <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/users/:id/role</span></div>
+      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/users/:id/suspend</span></div>
+      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/users/:id/ban</span></div>
+      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/users/:id/reactivate</span></div>
+      <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/admin/users/:id/force-logout</span></div>
+      <div class="endpoint"><span class="chip delete">DEL</span><span class="path">/api/v1/admin/users/:id</span></div>
+      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/audit</span></div>
+      <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/export</span></div>
     </div>
   </div>
 
@@ -217,10 +265,64 @@
     const rows = r.data && (r.data.users || r.data)
     renderCards('users-grid', Array.isArray(rows) ? rows : [], [
       { label: 'email', key: 'email' },
-      { label: 'role', get: (u) => (u.role || 'user').toUpperCase(), color: (u) => u.role === 'admin' ? 'var(--cyan)' : 'var(--muted)' },
-      { label: 'created', get: (u) => fmtTs(u.created_at) },
-      { label: 'user id', key: 'id', mono: true, copy: true },
+            { label: 'role', get: (u) => (u.role || 'user').toUpperCase(), color: (u) => u.role === 'admin' ? 'var(--cyan)' : 'var(--muted)' },
+            { label: 'status', get: (u) => (u.status || 'active').toUpperCase(), color: (u) => u.status === 'banned' ? 'var(--red)' : u.status === 'suspended' ? 'var(--amber)' : 'var(--green)' },
+            { label: 'created', get: (u) => fmtTs(u.created_at) },
+            { label: 'user id', key: 'id', mono: true, copy: true },
+          ])
+        }
+  /* -- v4.2: user management actions -- */
+  async function userAction() {
+    const id = g('um-id') || g('rl-id')
+    const action = document.getElementById('um-action').value
+    if (!id) return toast('err', 'No user id', 'Load users and copy an id')
+    const r = await api('POST', `/api/v1/admin/users/${id}/${action}`)
+    consoleLog('console', 'POST', `/api/v1/admin/users/${id}/${action}`, r)
+    if (r.status === 200) {
+          const label = { suspend: 'suspended', ban: 'banned', reactivate: 'reactivated', 'force-logout': 'signed out' }[action] || action
+          toast('ok', `User ${label}`, r.data?.note || '')
+          adminUsers()
+        } else if (r.status === 404) toast('err', 'Not found', 'No user with that id')
+    else if (r.status === 409) toast('err', 'Owner account', r.data?.error || 'Owners cannot be managed this way')
+    else explain403(`User ${action}`, r)
+  }
+  async function deleteUser() {
+    const id = g('um-id') || g('rl-id')
+    if (!id) return toast('err', 'No user id', 'Load users and copy an id')
+    if (!confirm(`Delete this user for good? Everything they own (keys, sessions, conversations, webhooks, grants) is erased.`)) return
+    const r = await api('DELETE', `/api/v1/admin/users/${id}`)
+    consoleLog('console', 'DELETE', '/api/v1/admin/users/' + id, r)
+    if (r.status === 200) { toast('ok', 'User deleted', r.data?.note || 'Cascade complete'); adminUsers() }
+    else if (r.status === 400) toast('err', 'Refused', r.data?.error || '')
+    else if (r.status === 404) toast('err', 'Not found', 'No user with that id')
+    else if (r.status === 409) toast('err', 'Owner account', r.data?.error || 'Owners cannot be deleted')
+    else explain403('Deleting users', r)
+  }
+  async function loadAudit() {
+    const limit = g('au-limit') || '20'
+    const r = await api('GET', `/api/v1/admin/audit?limit=${limit}`)
+    consoleLog('console', 'GET', '/api/v1/admin/audit', r)
+    explain403('/admin/audit', r)
+    const rows = Array.isArray(r.data?.audit) ? r.data.audit : []
+    renderCards('audit-grid', rows, [
+      { label: 'action', get: (a) => a.action || '—', color: () => 'var(--cyan)' },
+      { label: 'actor', get: (a) => a.actor_email || 'system' },
+      { label: 'target', get: (a) => a.target || '—' },
+      { label: 'when', get: (a) => fmtTs(a.created_at) },
     ])
+  }
+  async function exportData() {
+    const type = document.getElementById('ex-type').value
+    const format = document.getElementById('ex-format').value
+    const r = await api('GET', `/api/v1/admin/export?type=${type}&format=${format}`)
+    consoleLog('console', 'GET', `/api/v1/admin/export (${type}, ${format})`, r)
+    explain403('/admin/export', r)
+    if (r.status === 200) {
+      const n = format === 'csv' ? String(r.raw || '').split('\n').length - 1 : (r.data?.count ?? 0)
+      toast('ok', 'Export ready', `${n} rows (${format.toUpperCase()}) — full payload in the console`)
+    } else if (r.status === 400) {
+      toast('err', 'Bad request', r.data?.error || '')
+    }
   }
   async function changeRole() {
       const id = g('rl-id')

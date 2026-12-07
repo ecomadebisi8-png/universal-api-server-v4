@@ -16,7 +16,8 @@ import { prettyJSON } from 'hono/pretty-json'
 import type { Bindings, Variables } from './types'
 import { rateLimitMiddleware } from './middleware/rate-limit'
 import { requestLogMiddleware } from './middleware/logging'
-import { ensureAuthTablesOnce, pruneOldData } from './lib/db'
+import { ensureAuthTablesOnce, getAdminByEmail, pruneOldData } from './lib/db'
+import { verifyJWT } from './lib/jwt'
 import { scanEventsForWebhooks, deliverDueWebhooks } from './lib/webhooks'
 import { openApiSpec } from './lib/openapi'
 
@@ -77,6 +78,39 @@ app.use('*', async (c, next) => {
   c.res.headers.set('X-Content-Type-Options', 'nosniff')
   c.res.headers.set('X-Frame-Options', 'DENY')
   c.res.headers.set('Referrer-Policy', 'no-referrer')
+})
+
+// v4.2: maintenance mode. MAINTENANCE_MODE=true closes the public API with a
+// 503 while admins keep working: the admin routes and /health stay open, and
+// a caller with a valid admin access token (owner/admin/readonly) passes too.
+// Zero cost when off: the middleware short-circuits on the var.
+app.use('*', async (c, next) => {
+  if (c.env.MAINTENANCE_MODE !== 'true') { await next(); return }
+  const path = c.req.path
+  // Admins must be able to sign in and refresh during a window, so the auth
+  // entry points stay open alongside health, docs and the admin routes.
+  if (path === '/' || path === '/api/v1/auth/login' || path === '/api/v1/auth/refresh' || path.startsWith('/api/v1/admin') || path.startsWith('/docs') || path.startsWith('/openapi.json')) {
+    await next()
+    return
+  }
+  const authHeader = c.req.header('Authorization')
+  if (authHeader?.startsWith('Bearer ')) {
+    const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
+    if (payload) {
+      const owners = (c.env.ADMIN_EMAILS ?? '').split(',').map((e: string) => e.trim().toLowerCase()).filter(Boolean)
+      const isOwner = owners.includes(String(payload.email).toLowerCase())
+      const grant = isOwner ? null : await getAdminByEmail(c.env.DB, payload.email)
+      if (isOwner || grant) { await next(); return }
+    }
+  }
+  return c.json(
+    {
+      error: 'Service unavailable: maintenance in progress',
+      code: 'maintenance_mode',
+      retry_after_seconds: 900,
+    },
+    503
+  )
 })
 
 app.onError((err, c) => {

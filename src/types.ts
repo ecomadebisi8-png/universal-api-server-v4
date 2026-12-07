@@ -42,6 +42,8 @@ export type Bindings = {
   AI_MEMORY_ENABLED?: string
   /** v3.7 kill switch for webhook subscriptions ('false' disables) */
   WEBHOOKS_ENABLED?: string
+  /** v4.2 maintenance switch: 'true' closes the public API (admins + health stay open) */
+  MAINTENANCE_MODE?: string
 }
 
 export type Variables = {

@@ -10,7 +10,7 @@ export const openApiSpec: Record<string, any> = {
   openapi: '3.1.0',
   info: {
     title: 'Universal API Server',
-    version: '4.1.0',
+    version: '4.2.0',
     description:
       'One backend for everything: accounts, JWT sessions, API keys, a D1 item store, ' +
       'cloud AI (chat/embeddings) with an OpenAI-compatible endpoint, persistent AI ' +
@@ -237,6 +237,7 @@ export const openApiSpec: Record<string, any> = {
     },
     '/api/v1/admin/users/{id}': {
       get: { operationId: 'getApiV1AdminUsersId', tags: ['admin'], summary: 'User detail', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'user' } } },
+      delete: { operationId: 'deleteUserByAdmin', tags: ['admin'], summary: 'Delete a user and cascade everything (owners refused, self refused) — full admins', responses: { 200: { description: 'user_deleted' }, 400: { $ref: '#/components/responses/Error' }, 403: { $ref: '#/components/responses/Error' }, 404: { $ref: '#/components/responses/Error' }, 409: { $ref: '#/components/responses/Error' } } },
     },
     '/api/v1/admin/logs': {
       get: { operationId: 'getApiV1AdminLogs', tags: ['admin'], summary: 'Request logs (full admins only — readonly gets 403 admin_readonly)', responses: { 200: { description: 'logs' }, 403: { $ref: '#/components/responses/Error' } } },
@@ -247,6 +248,24 @@ export const openApiSpec: Record<string, any> = {
     },
     '/api/v1/admin/admins/{id}': {
       delete: { operationId: 'revokeAdmin', tags: ['admin'], summary: 'Revoke an admin grant — OWNER ONLY', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'revoked' }, 403: { $ref: '#/components/responses/Error' }, 404: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/admin/users/{id}/suspend': {
+      post: { operationId: 'suspendUser', tags: ['admin'], summary: 'Suspend an account (login blocked, sessions killed) — full admins; owners refused', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'suspended' }, 403: { $ref: '#/components/responses/Error' }, 404: { $ref: '#/components/responses/Error' }, 409: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/admin/users/{id}/ban': {
+      post: { operationId: 'banUser', tags: ['admin'], summary: 'Ban an account (login blocked, sessions killed) — full admins; owners refused', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'banned' }, 403: { $ref: '#/components/responses/Error' }, 404: { $ref: '#/components/responses/Error' }, 409: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/admin/users/{id}/reactivate': {
+      post: { operationId: 'reactivateUser', tags: ['admin'], summary: 'Restore a suspended/banned account to active — full admins', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'active' }, 403: { $ref: '#/components/responses/Error' }, 404: { $ref: '#/components/responses/Error' }, 409: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/admin/users/{id}/force-logout': {
+      post: { operationId: 'forceLogoutUser', tags: ['admin'], summary: 'Sign out every device for a user (refresh + access tokens) — full admins', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'force_logged_out' }, 403: { $ref: '#/components/responses/Error' }, 404: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/admin/audit': {
+      get: { operationId: 'listAdminAudit', tags: ['admin'], summary: 'Admin audit trail (full admins only)', responses: { 200: { description: 'audit' }, 403: { $ref: '#/components/responses/Error' } } },
+    },
+    '/api/v1/admin/export': {
+      get: { operationId: 'exportAdminData', tags: ['admin'], summary: 'Export users | items | logs | audit as JSON or CSV (full admins only)', responses: { 200: { description: 'rows or csv' }, 400: { $ref: '#/components/responses/Error' }, 403: { $ref: '#/components/responses/Error' } } },
     },
   },
   components: {

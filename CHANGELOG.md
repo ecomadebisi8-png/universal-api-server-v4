@@ -5,6 +5,53 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [4.2.0] — 2026-12-06
+
+"Admin ops" — user management with teeth, an audit trail, data export and a
+maintenance switch. Fifth v4 feature release after the v4.1 identity work.
+
+### User management (full admins + owner; readonly gets 403 admin_readonly)
+- `POST /api/v1/admin/users/:id/suspend` — login blocked, sessions killed
+- `POST /api/v1/admin/users/:id/ban` — same, sterner label
+- `POST /api/v1/admin/users/:id/reactivate` — back to active
+- `POST /api/v1/admin/users/:id/force-logout` — sign out every device without
+  touching the account state
+- `DELETE /api/v1/admin/users/:id` — admin deletes a user, cascading exactly
+  like the self-serve path (keys un-scope first, then keys, apps, sessions,
+  conversations, memories, webhooks, events, grants, then the user row)
+- Guards: owners can't be managed or deleted (`409 target_is_owner`), no one
+  deletes themselves (`400 cannot_delete_self`), every state change kills the
+  target's sessions instantly (refresh tokens + token version bump)
+- `users.status` column (`active` | `suspended` | `banned`); login refuses a
+  non-active account with `403 account_suspended` / `403 account_banned`
+- The user list carries the status so the console can show it
+
+### Audit trail (`admin_audit` table + `GET /api/v1/admin/audit`)
+- Every consequential admin action is recorded: grants, revocations, role
+  changes, suspend/ban/reactivate/force-logout, user deletion and exports —
+  with actor, target and a JSON detail blob. Full admins only (entries carry
+  emails). Newest first, capped at 500.
+
+### Data export (`GET /api/v1/admin/export`)
+- `type=users|items|logs|audit`, `format=json|csv` (proper RFC-4180 escaping,
+  `Content-Disposition` filename). Full admins only; exports are themselves
+  audited.
+
+### Maintenance mode (`MAINTENANCE_MODE=true`)
+- Closes the public API with `503 maintenance_mode`; `/health`, `/docs`,
+  `/openapi.json`, `/api/v1/auth/login|refresh` and `/api/v1/admin` stay open,
+  and a valid admin access token (owner/admin/readonly) passes through.
+  Zero cost when off (the middleware short-circuits on the var). Verified live
+  both ways with a temporary `--var` deploy.
+
+### Suite
+- `tests/test-v4.mjs` now 123/123 live (was 94): the whole user-management
+  matrix including guard denials, the audit trail, both export formats, and a
+  request throttle that keeps the live suite under the 100/min limiter (past
+  request 40 every call paces itself).
+
+---
+
 ## [4.1.0] — 2026-12-05
 
 "Your account is actually yours" — password reset, per-device sessions,

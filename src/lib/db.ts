@@ -296,6 +296,30 @@ export async function ensureAuthTables(db: D1Database) {
     )
   `).run()
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_admins_email ON admins(email)`).run()
+
+  /* -- v4.2 migrations: account status + the admin audit trail -- */
+  // Account status: active | suspended | banned. Non-active accounts are
+  // refused at login; admins move accounts between states (and killing
+  // sessions on every transition).
+  try {
+    await db.prepare(`ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'`).run()
+  } catch {
+    // column already exists on a v4.2 database
+  }
+  // Audit trail: every consequential admin action lands here (grants,
+  // revocations, role changes, user management). Readable by full admins.
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS admin_audit (
+      id         TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      actor_id   TEXT,
+      actor_email TEXT,
+      action     TEXT NOT NULL,
+      target     TEXT,
+      detail     TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC)`).run()
 }
 
 /** Standalone bootstrap for the events table (SSE self-heals on open). */
@@ -333,7 +357,7 @@ export function ensureAuthTablesOnce(db: D1Database): Promise<void> {
 
 /* -- Row types -- */
 
-export type UserRow = { id: string; email: string; password_hash: string; role: string; token_version: number }
+export type UserRow = { id: string; email: string; password_hash: string; role: string; token_version: number; status?: string }
 export type RefreshTokenRow = { user_id: string; expires_at: string }
 export type OtpRow = { id: string; expires_at: string; used: number; attempts: number }
 export type ApiKeyRow = {
@@ -352,7 +376,7 @@ export type ApiKeyRow = {
 /* -- Users -- */
 
 export async function getUserByEmail(db: D1Database, email: string): Promise<UserRow | null> {
-  return await db.prepare(`SELECT id, email, password_hash, role, token_version FROM users WHERE email = ?`).bind(email).first<UserRow>()
+  return await db.prepare(`SELECT id, email, password_hash, role, token_version, status FROM users WHERE email = ?`).bind(email).first<UserRow>()
 }
 
 export async function getUserById(db: D1Database, id: string): Promise<UserRow | null> {
@@ -1103,6 +1127,65 @@ export async function deleteUserCascade(db: D1Database, userId: string, email: s
   await del('apps', `DELETE FROM apps WHERE owner_user_id = ?`, userId)
   await del('users', `DELETE FROM users WHERE id = ?`, userId)
   return counts
+}
+
+/* -- Account status transitions (v4.2) -- */
+
+/**
+ * Move an account between active/suspended/banned. Returns the new status,
+ * or null when the account doesn't exist. Callers pair this with a session
+ * kill (refresh tokens + pv bump) so a state change takes effect at once.
+ */
+export async function setUserStatus(
+  db: D1Database,
+  userId: string,
+  status: 'active' | 'suspended' | 'banned'
+): Promise<string | null> {
+  const row = await db.prepare(`SELECT id FROM users WHERE id = ?`).bind(userId).first<{ id: string }>()
+  if (!row) return null
+  await db.prepare(`UPDATE users SET status = ?, updated_at = datetime('now') WHERE id = ?`).bind(status, userId).run()
+  return status
+}
+
+/* -- Admin audit trail (v4.2) -- */
+
+export type AuditRow = {
+  id: string
+  actor_id: string | null
+  actor_email: string | null
+  action: string
+  target: string | null
+  detail: string
+  created_at: string
+}
+
+/** Append one audit entry (best-effort: never breaks the action it records). */
+export async function writeAudit(
+  db: D1Database,
+  entry: { actorId?: string | null; actorEmail?: string | null; action: string; target?: string | null; detail?: Record<string, unknown> }
+): Promise<void> {
+  try {
+    await db.prepare(
+      `INSERT INTO admin_audit (actor_id, actor_email, action, target, detail) VALUES (?, ?, ?, ?, ?)`
+    ).bind(
+      entry.actorId ?? null,
+      entry.actorEmail ?? null,
+      entry.action,
+      entry.target ?? null,
+      JSON.stringify(entry.detail ?? {}),
+    ).run()
+  } catch {
+    // auditing must never take down the action it records
+  }
+}
+
+/** Newest-first audit entries, capped. */
+export async function listAuditRows(db: D1Database, limit = 100): Promise<AuditRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, actor_id, actor_email, action, target, detail, created_at
+     FROM admin_audit ORDER BY created_at DESC, rowid DESC LIMIT ?`
+  ).bind(Math.min(Math.max(limit, 1), 500)).all<AuditRow>()
+  return results ?? []
 }
 
 /* -- Housekeeping (scheduled cleanup) -- */

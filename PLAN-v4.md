@@ -112,12 +112,12 @@ Definition of done for v4.0: fork live on the new DB, smoke suite green, role fi
 
 | # | Feature | Why | Effort |
 |---|---------|-----|--------|
-| 1 | Audit trail: `admin_audit` table (actor, action, target, before/after, ip, ts) + `GET /admin/audit?action=&actor=` | `logRequest` records the endpoint but not who changed what | 🟡 |
-| 2 | User management: suspend (until date), ban, reactivate, delete, force logout | Today an admin cannot stop a bad actor at all | 🟡 |
+| 1 | ✅ Audit trail: `admin_audit` table (actor, action, target, detail, ts) + `GET /admin/audit` — SHIPPED in v4.2.0 | `logRequest` records the endpoint but not who changed what | 🟡 |
+| 2 | ✅ User management: suspend/ban/reactivate/force-logout/delete (+ `users.status`, guards) — SHIPPED in v4.2.0 | Today an admin cannot stop a bad actor at all | 🟡 |
 | 3 | Status enforcement in `jwtAuth` (KV-cached user status) | A banned user's tokens must die immediately | 🟡 |
 | 4 | Runtime admins: `admins` table + `GET/POST/DELETE /admin/admins` | Adding an admin today means an env change + redeploy | 🟢 |
-| 5 | Maintenance mode flag, writes return 503 with a friendly body, admin stays up | Safe deploys | 🟢 |
-| 6 | Data export: `GET /admin/export?type=users|logs|items|audit` to JSON/CSV | Required before risky schema work | 🟢 |
+| 5 | ✅ Maintenance mode flag (`MAINTENANCE_MODE`, whole API 503 for non-admins) — SHIPPED in v4.2.0 | Safe deploys | 🟢 |
+| 6 | ✅ Data export: `GET /admin/export?type=users|logs|items|audit` JSON/CSV — SHIPPED in v4.2.0 | Required before risky schema work | 🟢 |
 
 ### v4.3 Admin ops 2 + observability
 

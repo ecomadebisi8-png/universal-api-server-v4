@@ -23,10 +23,14 @@ import {
   bumpTokenVersion,
   deleteAdminRow,
   deleteAllUserRefreshTokens,
+  deleteUserCascade,
   getAdminByEmail,
   listAdminRows,
+  listAuditRows,
   logRequest,
+  setUserStatus,
   upsertAdminRow,
+  writeAudit,
 } from '../lib/db'
 import { VERSION } from '../version'
 import { publishEvent } from '../lib/events'
@@ -113,6 +117,13 @@ admin.get('/', (c) => {
       'POST   /api/v1/admin/admins              (owner only)',
       'DELETE /api/v1/admin/admins/:id          (owner only)',
       'POST   /api/v1/admin/users/:id/role      (full admins)',
+      'POST   /api/v1/admin/users/:id/suspend   (full admins)',
+      'POST   /api/v1/admin/users/:id/ban       (full admins)',
+      'POST   /api/v1/admin/users/:id/reactivate (full admins)',
+      'POST   /api/v1/admin/users/:id/force-logout (full admins)',
+      'DELETE /api/v1/admin/users/:id           (full admins; owners refused)',
+      'GET    /api/v1/admin/audit?limit=100     (full admins)',
+      'GET    /api/v1/admin/export?type=users|items|logs|audit&format=json|csv  (full admins)',
     ],
   })
 })
@@ -165,7 +176,7 @@ admin.get('/stats', async (c) => {
 admin.get('/users', async (c) => {
   const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '100', 10) || 100, 1), 500)
   const { results } = await c.env.DB.prepare(
-    `SELECT id, email, role, created_at, updated_at FROM users ORDER BY created_at DESC LIMIT ?`
+    `SELECT id, email, role, status, created_at, updated_at FROM users ORDER BY created_at DESC LIMIT ?`
   ).bind(limit).all()
   return c.json({ status: 'ok', users: results ?? [], count: (results ?? []).length })
 })
@@ -225,6 +236,7 @@ admin.post('/admins', async (c) => {
   } catch {
     // events are best-effort
   }
+  await writeAudit(c.env.DB, { actorId: actor?.sub, actorEmail: actor?.email, action: 'admin.granted', target: email, detail: { role: parsed.data.role } })
   await logRequest(c.env.DB, '/api/v1/admin/admins', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 201, actor?.sub)
 
   return c.json({
@@ -251,8 +263,138 @@ admin.delete('/admins/:id', async (c) => {
     return c.json({ error: 'Admin grant not found' }, 404)
   }
   const actor = c.get('user')
+  await writeAudit(c.env.DB, { actorId: actor?.sub, actorEmail: actor?.email, action: 'admin.revoked', target: id, detail: {} })
   await logRequest(c.env.DB, '/api/v1/admin/admins/:id', 'DELETE', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, actor?.sub)
   return c.json({ status: 'revoked', id, note: 'Their access ends on the next request.' })
+})
+
+/* -- v4.2: user management (suspend / ban / reactivate / force-logout / delete) -- */
+
+/** Shared guard for user mutations: full admins only, owners can't be touched. */
+async function guardTargetUser(c: any, id: string): Promise<{ user: { id: string; email: string } | null; response: Response | null }> {
+  const denied = requireWrite(c)
+  if (denied) return { user: null, response: denied }
+  // c is any in this helper, so cast instead of passing type args to an untyped call
+  const row = (await c.env.DB.prepare(`SELECT id, email FROM users WHERE id = ?`).bind(id).first()) as { id: string; email: string } | null
+  if (!row) return { user: null, response: c.json({ error: 'User not found' }, 404) }
+  if (adminEmails(c).has(String(row.email).toLowerCase())) {
+    return { user: null, response: c.json({ error: 'That account is an owner (ADMIN_EMAILS) and cannot be managed this way', code: 'target_is_owner' }, 409) }
+  }
+  return { user: row, response: null }
+}
+
+/** Kill every session: refresh tokens deleted + token version bumped. */
+async function killSessions(c: any, userId: string) {
+  await deleteAllUserRefreshTokens(c.env.DB, userId)
+  await bumpTokenVersion(c.env.DB, userId)
+}
+
+admin.post('/users/:id/suspend', async (c) => {
+  const guarded = await guardTargetUser(c, c.req.param('id'))
+  if (guarded.response) return guarded.response
+  const status = await setUserStatus(c.env.DB, guarded.user!.id, 'suspended')
+  await killSessions(c, guarded.user!.id)
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'user.suspended', target: guarded.user!.id, detail: { email: guarded.user!.email, status } })
+  await logRequest(c.env.DB, '/api/v1/admin/users/:id/suspend', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, guarded.user!.id)
+  return c.json({ status: 'suspended', id: guarded.user!.id, note: 'Account cannot log in; sessions signed out. Reactivate to restore.' })
+})
+
+admin.post('/users/:id/ban', async (c) => {
+  const guarded = await guardTargetUser(c, c.req.param('id'))
+  if (guarded.response) return guarded.response
+  const status = await setUserStatus(c.env.DB, guarded.user!.id, 'banned')
+  await killSessions(c, guarded.user!.id)
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'user.banned', target: guarded.user!.id, detail: { email: guarded.user!.email, status } })
+  await logRequest(c.env.DB, '/api/v1/admin/users/:id/ban', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, guarded.user!.id)
+  return c.json({ status: 'banned', id: guarded.user!.id, note: 'Account is locked out at login; sessions signed out.' })
+})
+
+admin.post('/users/:id/reactivate', async (c) => {
+  const guarded = await guardTargetUser(c, c.req.param('id'))
+  if (guarded.response) return guarded.response
+  const status = await setUserStatus(c.env.DB, guarded.user!.id, 'active')
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'user.reactivated', target: guarded.user!.id, detail: { email: guarded.user!.email, status } })
+  await logRequest(c.env.DB, '/api/v1/admin/users/:id/reactivate', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, guarded.user!.id)
+  return c.json({ status: 'active', id: guarded.user!.id, note: 'Account can log in again.' })
+})
+
+admin.post('/users/:id/force-logout', async (c) => {
+  const denied = requireWrite(c)
+  if (denied) return denied
+  const id = c.req.param('id')
+  const exists = await c.env.DB.prepare(`SELECT id FROM users WHERE id = ?`).bind(id).first<{ id: string }>()
+  if (!exists) return c.json({ error: 'User not found' }, 404)
+  await killSessions(c, id)
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'user.force_logout', target: id, detail: {} })
+  await logRequest(c.env.DB, '/api/v1/admin/users/:id/force-logout', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, id)
+  return c.json({ status: 'force_logged_out', id, note: 'Every session for this user is dead (refresh and access tokens).' })
+})
+
+/** Admin deletes a user account — same cascade as self-serve deletion. */
+admin.delete('/users/:id', async (c) => {
+  const denied = requireWrite(c)
+  if (denied) return denied
+  const actor = c.get('user')
+  const id = c.req.param('id')
+  if (id === actor?.sub) {
+    return c.json({ error: 'You cannot delete your own account from the console', code: 'cannot_delete_self' }, 400)
+  }
+  const row = await c.env.DB.prepare(`SELECT id, email FROM users WHERE id = ?`).bind(id).first<{ id: string; email: string }>()
+  if (!row) return c.json({ error: 'User not found' }, 404)
+  if (adminEmails(c).has(String(row.email).toLowerCase())) {
+    return c.json({ error: 'Owner accounts cannot be deleted (the server would lose admin)', code: 'target_is_owner' }, 409)
+  }
+  const counts = await deleteUserCascade(c.env.DB, row.id, row.email)
+  await writeAudit(c.env.DB, { actorId: actor?.sub, actorEmail: actor?.email, action: 'user.deleted', target: row.id, detail: { email: row.email, removed: counts } })
+  await logRequest(c.env.DB, '/api/v1/admin/users/:id', 'DELETE', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, row.id)
+  return c.json({ status: 'user_deleted', id: row.id, removed: counts })
+})
+
+/* -- v4.2: audit trail (full admins only — entries carry emails) -- */
+admin.get('/audit', async (c) => {
+  const denied = requireWrite(c)
+  if (denied) return denied
+  const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '100', 10) || 100, 1), 500)
+  const rows = await listAuditRows(c.env.DB, limit)
+  return c.json({ status: 'ok', audit: rows, count: rows.length })
+})
+
+/* -- v4.2: data export (full admins only) -- */
+admin.get('/export', async (c) => {
+  const denied = requireWrite(c)
+  if (denied) return denied
+  const type = c.req.query('type') ?? 'users'
+  const format = c.req.query('format') ?? 'json'
+  let rows: Record<string, unknown>[] = []
+  if (type === 'users') {
+    const { results } = await c.env.DB.prepare(`SELECT id, email, role, status, created_at, updated_at FROM users ORDER BY created_at DESC LIMIT 5000`).all<Record<string, unknown>>()
+    rows = results ?? []
+  } else if (type === 'items') {
+    const { results } = await c.env.DB.prepare(`SELECT id, name, value, app_id, created_at FROM items ORDER BY created_at DESC LIMIT 5000`).all<Record<string, unknown>>()
+    rows = results ?? []
+  } else if (type === 'logs') {
+    const { results } = await c.env.DB.prepare(`SELECT id, endpoint, method, ip, user_id, status, created_at FROM api_logs ORDER BY id DESC LIMIT 5000`).all<Record<string, unknown>>()
+    rows = results ?? []
+  } else if (type === 'audit') {
+    const audit = await listAuditRows(c.env.DB, 5000)
+    rows = audit as unknown as Record<string, unknown>[]
+  } else {
+    return c.json({ error: 'type must be users | items | logs | audit' }, 400)
+  }
+
+  const stamp = new Date().toISOString().slice(0, 10)
+  if (format === 'csv') {
+    const cols = rows.length ? Object.keys(rows[0]) : (type === 'users' ? ['id', 'email', 'role', 'status', 'created_at', 'updated_at'] : ['id'])
+    const escape = (v: unknown) => {
+      const s = v === null || v === undefined ? '' : String(v)
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+    }
+    const csv = [cols.join(','), ...rows.map((r) => cols.map((k) => escape(r[k])).join(','))].join('\n')
+    await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'admin.export', target: type, detail: { format, rows: rows.length } })
+    return new Response(csv, { status: 200, headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="uas-${type}-${stamp}.csv"` } })
+  }
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'admin.export', target: type, detail: { format, rows: rows.length } })
+  return c.json({ status: 'ok', type, count: rows.length, rows })
 })
 
 /* -- Promote / demote a user (legacy role column) — full admins -- */
@@ -276,6 +418,7 @@ admin.post('/users/:id/role', async (c) => {
   // A role change is a security event: kill their sessions immediately.
   await deleteAllUserRefreshTokens(c.env.DB, id)
   await bumpTokenVersion(c.env.DB, id)
+  await writeAudit(c.env.DB, { actorId: actor?.sub, actorEmail: actor?.email, action: 'user.role_changed', target: id, detail: { previous_role: before.role, role } })
   await logRequest(c.env.DB, '/api/v1/admin/users/:id/role', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, actor?.sub)
 
   return c.json({
