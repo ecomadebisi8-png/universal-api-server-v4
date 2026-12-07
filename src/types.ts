@@ -44,6 +44,9 @@ export type Bindings = {
   WEBHOOKS_ENABLED?: string
   /** v4.2 maintenance switch: 'true' closes the public API (admins + health stay open) */
   MAINTENANCE_MODE?: string
+  /** v4.3 per-route hourly limit overrides (register / forgot) */
+  REGISTER_LIMIT_HOURLY?: string
+  FORGOT_LIMIT_HOURLY?: string
 }
 
 export type Variables = {

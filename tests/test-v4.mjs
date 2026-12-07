@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.2.0', r.data?.version === '4.2.0', `got ${r.data?.version}`)
+  ok('version is 4.3.0', r.data?.version === '4.3.0', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -62,6 +62,12 @@ async function main() {
   const email = `${RUN}@example.com`
   const password = 'TestPass-v4!'
   r = await req('POST', '/api/v1/auth/register', { body: { email, password, name: 'v4 smoke' } })
+  if (r.status === 429 && r.data?.code === 'route_rate_limited') {
+    console.log(`\nSUITE ABORTED: register is rate-limited from this IP (v4.3 hourly route limit).\n`
+      + `Wait for the hourly window to roll over, or raise it on the worker:\n`
+      + `  npx wrangler deploy --var REGISTER_LIMIT_HOURLY:200\n`)
+    process.exit(2)
+  }
   const token = r.data?.access_token
   ok('register 201 + token', r.status === 201 && !!token, `got ${r.status}`)
   r = await req('GET', '/api/v1/auth/me', { token })
@@ -145,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.2.0', r.status === 200 && spec?.info?.version === '4.2.0', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.3.0', r.status === 200 && spec?.info?.version === '4.3.0', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -424,6 +430,45 @@ async function main() {
   ok('export users CSV → 200 with headers', csvRes.status === 200 && /^id,email,role,status/.test(csvText), `got ${csvRes.status} ${csvText.slice(0, 60)}`)
   r = await req('GET', '/api/v1/admin/export?type=bogus', { token: ownerToken })
   ok('export bad type → 400', r.status === 400, `got ${r.status}`)
+
+  /* -- 19. v4.3 auth hardening: login lockout + refresh reuse detection -- */
+  console.log('— auth hardening (v4.3)')
+  const lockEmail = `${RUN}lock@example.com`
+  r = await req('POST', '/api/v1/auth/register', { body: { email: lockEmail, password: 'LockPass-123' } })
+  ok('lockout-test user registered', r.status === 201, `got ${r.status}`)
+  // 5 wrong passwords: the 5th failure locks the email for 15 minutes
+  for (let i = 1; i <= 5; i++) {
+    r = await req('POST', '/api/v1/auth/login', { body: { email: lockEmail, password: `wrong-${i}` } })
+  }
+  ok('5th failed login returns 429 account_locked', r.status === 429 && r.data?.code === 'account_locked', `got ${r.status} ${r.data?.code ?? ''}`)
+  r = await req('POST', '/api/v1/auth/login', { body: { email: lockEmail, password: 'LockPass-123' } })
+  ok('even the CORRECT password is refused while locked (429)', r.status === 429 && r.data?.code === 'account_locked', `got ${r.status}`)
+
+  // Refresh-token reuse detection: rotate once, then replay the old token.
+  const reuseEmail = `${RUN}reuse@example.com`
+  r = await req('POST', '/api/v1/auth/register', { body: { email: reuseEmail, password: 'ReusePass-123' } })
+  const reuseRefresh = r.data?.refresh_token
+  const reuseToken = r.data?.access_token
+  ok('reuse-test user registered', r.status === 201 && !!reuseRefresh, `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/refresh', { body: { refresh_token: reuseRefresh } })
+  const rotatedRefresh = r.data?.refresh_token
+  ok('first refresh rotates the token', r.status === 200 && !!rotatedRefresh, `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/refresh', { body: { refresh_token: reuseRefresh } })
+  ok('replaying the consumed token → 401 refresh_reuse_detected', r.status === 401 && r.data?.code === 'refresh_reuse_detected', `got ${r.status} ${r.data?.code ?? ''}`)
+  r = await req('GET', '/api/v1/auth/me', { token: reuseToken })
+  ok('reuse detection also killed the access tokens (pv bump)', r.status === 401 && r.data?.code === 'token_revoked', `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/refresh', { body: { refresh_token: rotatedRefresh } })
+  ok('the rotated token is dead too (whole family burned)', r.status === 401, `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/login', { body: { email: reuseEmail, password: 'ReusePass-123' } })
+  ok('the user can still log back in after the family burn', r.status === 200, `got ${r.status}`)
+
+  // OTP resend cooldown
+  const otpEmail = `${RUN}otp@example.com`
+  await req('POST', '/api/v1/auth/register', { body: { email: otpEmail, password: 'OtpPass-123' } })
+  r = await req('POST', '/api/v1/auth/send-otp', { body: { email: otpEmail } })
+  ok('first OTP send works', r.status === 200, `got ${r.status}`)
+  r = await req('POST', '/api/v1/auth/send-otp', { body: { email: otpEmail } })
+  ok('immediate resend → 429 otp_resend_cooldown', r.status === 429 && r.data?.code === 'otp_resend_cooldown', `got ${r.status} ${r.data?.code ?? ''}`)
 
   /* -- summary -- */
   console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)

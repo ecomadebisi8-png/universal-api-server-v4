@@ -18,6 +18,17 @@
   </section>
 
   <div class="card">
+    <div class="card-title">📋 Paste & activate any key</div>
+    <div class="card-desc">Paste <em>any</em> key you own — your default, a personal key, an app-scoped key from the Apps page — and Test & activate proves it against the server (via <span class="mono">GET /api/v1/ai/quota</span>, which answers only for a valid key) before it becomes the key this browser sends. After that, the AI playground and every X-API-Key call use it; the token-bar pill shows which credential is live.</div>
+    <div class="row">
+      <input class="input" id="paste-key" placeholder="sk_live_…" style="flex:3;min-width:260px">
+      <button class="btn primary" style="flex:none" onclick="testAndActivateKey()">Test & activate</button>
+      <a class="btn ghost" style="flex:none" href="ai.html">Try it in the AI playground →</a>
+    </div>
+    <div class="record-grid" id="pasted-key-info" style="margin-top:10px"><div class="console-empty">// a validated key shows its class, budget and last use here</div></div>
+  </div>
+
+  <div class="card">
     <div class="card-title">🔑 Your default key <span class="pill" style="color:var(--cyan)">OWNER CLASS</span></div>
     <div class="card-desc">Minted at signup, re-loaded on every login. read / write / admin permissions, the largest daily AI budget. This is the key that talks to the AI endpoints.</div>
     <div class="row" style="margin-top:10px;flex-wrap:wrap">
@@ -236,9 +247,54 @@
     if (r.status === 200) { toast('ok', 'Revoked', id); listKeys() }
   }
   async function hitKey(method, path, body) {
-    const r = await api(method, path, body, { useApiKey: true })
-    consoleLog('console', method, path + ' (API key)', r)
-  }
+      const r = await api(method, path, body, { useApiKey: true })
+      consoleLog('console', method, path + ' (API key)', r)
+    }
+    /**
+     * Paste-any-key flow: prove the key against the server before trusting it.
+     * /ai/quota answers 401 for anything that isn't a live key, so it doubles
+     * as the validator — no guessing from the shape of the string.
+     */
+    async function testAndActivateKey() {
+          const key = g('paste-key')
+          if (!key) return toast('err', 'Nothing pasted', 'Paste a sk_live_… key first')
+          // Raw fetch on purpose: the api() helper auto-attaches the STORED key,
+          // which would mask the pasted one. We want the pasted key judged alone.
+          let status = 0, q = {}
+          try {
+            const res = await fetch(`${Store.base}/api/v1/ai/quota`, { headers: { 'X-API-Key': key } })
+            status = res.status
+            q = await res.json().catch(() => ({}))
+          } catch {
+            return toast('err', 'Network error', 'Could not reach the server')
+          }
+          consoleLog('console', 'GET', '/api/v1/ai/quota (testing pasted key)', { status, data: q })
+          if (status === 200) {
+            Store.apiKey = key
+            Store.useKeyFirst = true
+            document.getElementById('ky-active').value = key
+            renderTokenBar()
+        renderCards('pasted-key-info', [{
+          key_class: q.key_class || q.class || 'standard',
+          permissions: Array.isArray(q.permissions) ? q.permissions.join(', ') : (q.permissions || '—'),
+          app_scope: q.app_id || 'personal',
+          today: q.used_today !== undefined ? `${q.used_today} used today` : '—',
+          budget: q.daily_limit !== undefined ? `${q.daily_limit}/day` : '—',
+          last_used: fmtK(q.last_used_at),
+        }], [
+          { label: 'class', get: (x) => (x.key_class || '').toUpperCase(), color: () => 'var(--cyan)' },
+          { label: 'permissions', get: (x) => x.permissions },
+          { label: 'scope', get: (x) => x.app_scope },
+          { label: 'usage', get: (x) => `${x.today} · ${x.budget}` },
+          { label: 'last used', get: (x) => x.last_used },
+        ])
+        toast('ok', 'Key verified & active', 'Every X-API-Key call now uses it — AI playground included')
+              } else if (status === 401) {
+              toast('err', 'Key rejected', 'The server says this key is not valid — check for a typo or that it was not revoked')
+            } else {
+              toast('err', `Unexpected ${status}`, String(q?.error ?? 'try again'))
+            }
+          }
   async function hitJwt(method, path) {
     const r = await api(method, path)
     consoleLog('console', method, path + ' (JWT)', r)

@@ -15,6 +15,7 @@ import { prettyJSON } from 'hono/pretty-json'
 
 import type { Bindings, Variables } from './types'
 import { rateLimitMiddleware } from './middleware/rate-limit'
+import { routeLimit } from './middleware/route-limits'
 import { requestLogMiddleware } from './middleware/logging'
 import { ensureAuthTablesOnce, getAdminByEmail, pruneOldData } from './lib/db'
 import { verifyJWT } from './lib/jwt'
@@ -61,6 +62,13 @@ app.use('*', async (c, next) => {
 app.use('*', prettyJSON())
 app.use('*', rateLimitMiddleware())
 app.use('*', requestLogMiddleware)
+
+// v4.3: per-route hourly limits on the expensive auth paths. Register and
+// forgot are rare by definition, so a D1-first counter is cheap and truly
+// global across isolates. Login relies on the lockout instead. Override per
+// environment with REGISTER_LIMIT_HOURLY / FORGOT_LIMIT_HOURLY vars.
+app.use('/api/v1/auth/register', routeLimit('register', 20))
+app.use('/api/v1/auth/forgot', routeLimit('forgot', 10))
 
 // Idempotent table bootstrap, once per isolate (endpoints also self-heal)
 app.use('*', async (c, next) => {

@@ -20,6 +20,11 @@ WEBHOOKS_ENABLED = "true"
 # v4.1: echo password-reset codes in API responses so the flow is usable
 # before Brevo email delivery lands in v4.4. Flip to "false" then.
 DEV_OTP_ECHO = "true"
+# v4.3 per-route hourly limits. Code default is 20 (register) / 10 (forgot);
+# this worker runs the test suite (many registrations per run) so it stays
+# generous. Tighten these toward the defaults if the API opens to strangers.
+REGISTER_LIMIT_HOURLY = "200"
+FORGOT_LIMIT_HOURLY = "60"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

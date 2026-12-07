@@ -21,11 +21,16 @@
     <div class="card-title">🔑 Session</div>
     <div class="card-desc">Register or log in, then load the default key. Everything on this page runs through it.</div>
     <div class="row" style="margin-top:10px;flex-wrap:wrap">
-      <button class="btn primary" onclick="loadDefaultKey()">Load default key</button>
-      <button class="btn ghost" onclick="rotateDefaultKey()">Rotate default key</button>
-      <button class="btn ghost" onclick="refreshQuota()">Refresh quota</button>
-    </div>
-    <div class="record-grid" id="quota-grid" style="margin-top:12px"><div class="console-empty">// quota appears here</div></div>
+          <button class="btn primary" onclick="loadDefaultKey()">Load default key</button>
+          <button class="btn ghost" onclick="rotateDefaultKey()">Rotate default key</button>
+          <button class="btn ghost" onclick="refreshQuota()">Refresh quota</button>
+        </div>
+        <div class="row" style="margin-top:10px;align-items:flex-end">
+          <input class="input" id="ai-paste-key" placeholder="or paste any key: sk_live_…" style="flex:2;min-width:220px">
+          <button class="btn" style="flex:none" onclick="activatePastedKeyForAi()">Use pasted key</button>
+        </div>
+        <div class="small muted" style="margin-top:6px">Chat, embed and quota run on the ACTIVE credential — the token-bar pill says which one is live.</div>
+        <div class="record-grid" id="quota-grid" style="margin-top:12px"><div class="console-empty">// quota appears here</div></div>
   </div>
 
   <div class="grid two">
@@ -207,7 +212,40 @@
     }
   }
 
+  /** The "Use pasted key" button: refreshQuota already handles the paste box. */
+  async function activatePastedKeyForAi() { return refreshQuota() }
+
   async function refreshQuota() {
+  /**
+   * Paste-any-key on the AI page: validate the pasted key against the server
+   * (raw fetch, so the stored key can't mask it), then it becomes the active
+   * credential for chat/embed/quota.
+   */
+  const pasteEl = document.getElementById('ai-paste-key')
+  const key = (pasteEl?.value || '').trim()
+  if (key) {
+    let status = 0, q = {}
+    try {
+      const res = await fetch(`${Store.base}/api/v1/ai/quota`, { headers: { 'X-API-Key': key } })
+      status = res.status
+      q = await res.json().catch(() => ({}))
+    } catch { return toast('err', 'Network error', 'Could not reach the server') }
+    consoleLog('console', 'GET', '/api/v1/ai/quota (pasted key)', { status, data: q })
+    if (status !== 200) {
+      return toast('err', status === 401 ? 'Key rejected' : `Unexpected ${status}`, 'Check the key, or that it was not revoked')
+    }
+    Store.apiKey = key
+    Store.useKeyFirst = true
+    pasteEl.value = ''
+    renderTokenBar()
+    toast('ok', 'Pasted key active', 'Chat + embed now use it')
+        // same card shape the Refresh quota button renders
+        renderCards('quota-grid', [q], [
+          { label: 'key', get: (x) => x.key_class === 'owner' ? 'default · OWNER' : 'standard', color: (x) => x.key_class === 'owner' ? 'var(--cyan)' : 'var(--muted)' },
+          { label: 'used today', get: (x) => `${x.today?.used_tokens ?? 0} tok / ${x.today?.requests ?? 0} req` },
+        ])
+        return
+      }
     if (!Store.token && !Store.apiKey) return
     const r = await api('GET', '/api/v1/ai/quota', undefined, { useApiKey: true })
     consoleLog('console', 'GET', '/api/v1/ai/quota', r)

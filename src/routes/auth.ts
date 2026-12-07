@@ -17,6 +17,7 @@ import { isValidEmail, parseJson } from '../lib/request'
 import {
   bumpOtpAttempts,
   bumpTokenVersion,
+  clearLoginFailures,
   createUser,
   deleteAllUserRefreshTokens,
   deleteRefreshToken,
@@ -26,9 +27,14 @@ import {
   getUserByEmail,
   getUserById,
   getRefreshToken,
+  getUsedRefreshTokenOwner,
+  isLoginLocked,
+  isRefreshTokenReused,
   listSessionRows,
   logRequest,
   markOTPUsed,
+  recordLoginFailure,
+  recordUsedRefreshToken,
   sessionMatchesHash,
   storeOTP,
   storeRefreshToken,
@@ -132,10 +138,27 @@ auth.post('/login', async (c) => {
     return c.json({ error: 'Invalid credentials' }, 401)
   }
 
+  // v4.3: an email with too many failures is locked out before we even check
+  // the password (so a lockout can't be probed away).
+  if (await isLoginLocked(c.env.DB, body.email)) {
+    return c.json(
+      { error: 'Too many failed attempts. Try again in 15 minutes.', code: 'account_locked', retry_after_minutes: 15 },
+      429
+    )
+  }
+
   const ok = await verifyPassword(body.password, user.password_hash)
   if (!ok) {
-    return c.json({ error: 'Invalid credentials' }, 401)
+    const attempt = await recordLoginFailure(c.env.DB, body.email)
+    if (attempt.locked) {
+      return c.json(
+        { error: 'Too many failed attempts. This email is locked for 15 minutes.', code: 'account_locked', retry_after_minutes: 15 },
+        429
+      )
+    }
+    return c.json({ error: 'Invalid credentials', code: 'invalid_credentials', attempts_left: Math.max(0, 5 - attempt.failures) }, 401)
   }
+  await clearLoginFailures(c.env.DB, body.email)
 
   // v4.2: a suspended or banned account cannot log in at all (admins move
   // accounts between states and kill their sessions in the same action).
@@ -180,6 +203,23 @@ auth.post('/refresh', async (c) => {
   }
 
   const refreshHash = await hashApiKey(body.refresh_token)
+  // v4.3: presenting an already-consumed refresh token means the family was
+  // stolen (RTR reuse). Burn every session for that user: all refresh tokens
+  // deleted + token version bumped, so even live access tokens die.
+  if (await isRefreshTokenReused(c.env.DB, refreshHash)) {
+    // The live row is already deleted (rotation), so the victim id comes from
+    // the used-token record we wrote when the token was legitimately consumed.
+    const victim = await getUsedRefreshTokenOwner(c.env.DB, refreshHash)
+    if (victim) {
+      await deleteAllUserRefreshTokens(c.env.DB, victim)
+      await bumpTokenVersion(c.env.DB, victim)
+      await logRequest(c.env.DB, '/api/v1/auth/refresh', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 401, victim)
+    }
+    return c.json(
+      { error: 'Refresh token reuse detected: every session was signed out', code: 'refresh_reuse_detected' },
+      401
+    )
+  }
   const row = await getRefreshToken(c.env.DB, refreshHash)
   if (!row) {
     return c.json({ error: 'Invalid or expired refresh token' }, 401)
@@ -196,8 +236,9 @@ auth.post('/refresh', async (c) => {
     return c.json({ error: 'User not found' }, 401)
   }
 
-  // Rotate refresh token
+  // Rotate refresh token: remember the consumed one so a replay is detectable
   await deleteRefreshToken(c.env.DB, refreshHash)
+  await recordUsedRefreshToken(c.env.DB, refreshHash, row.user_id as string)
   const newRefreshToken = await generateRefreshToken({ sub: user.id, email: user.email }, c.env.JWT_SECRET)
   const newRefreshHash = await hashApiKey(newRefreshToken)
   const newRefreshExpires = new Date(Date.now() + JWT_REFRESH_TTL_MS).toISOString()
@@ -320,6 +361,23 @@ auth.post('/send-otp', async (c) => {
   }
 
   await ensureAuthTablesOnce(c.env.DB)
+
+  // v4.3: resend cooldown — a fresh code may only be minted 60s after the
+  // newest unused one, so the endpoint cannot be used as an email cannon.
+  const newest = await c.env.DB.prepare(
+    `SELECT created_at FROM otp_codes WHERE email = ? AND used = 0 AND purpose = 'login'
+     ORDER BY created_at DESC LIMIT 1`
+  ).bind(body.email).first<{ created_at: string }>()
+  if (newest?.created_at) {
+    const ageMs = Date.now() - new Date(newest.created_at.replace(' ', 'T') + 'Z').getTime()
+    if (ageMs < 60_000) {
+      const wait = Math.ceil((60_000 - ageMs) / 1000)
+      return c.json(
+        { error: 'Please wait before requesting another code', code: 'otp_resend_cooldown', retry_after_seconds: wait },
+        429
+      )
+    }
+  }
 
   const code = generateOTP()
   const codeHash = await hashOtp(body.email, code)

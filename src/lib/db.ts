@@ -237,6 +237,16 @@ export async function ensureAuthTables(db: D1Database) {
       PRIMARY KEY (ip, window_start)
     )
   `).run()
+  // Per-route hourly buckets (v4.3 register/forgot limits)
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS route_limits (
+      route       TEXT NOT NULL,
+      ip          TEXT NOT NULL,
+      window_start INTEGER NOT NULL,
+      count       INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (route, ip, window_start)
+    )
+  `).run()
 
   // Indexes
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`).run()
@@ -320,6 +330,47 @@ export async function ensureAuthTables(db: D1Database) {
     )
   `).run()
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC)`).run()
+
+  /* -- v4.3 migrations: login lockout, refresh-reuse detection, OTP resend cooldown -- */
+  // Failed-login counters per email (the lockout IS the table row).
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      email      TEXT PRIMARY KEY,
+      failures   INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  // A consumed refresh token stays recorded so replaying it can be detected
+  // (and the whole session family nuked, the RTR standard).
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS used_refresh_tokens (
+      token_hash TEXT PRIMARY KEY,
+      user_id    TEXT NOT NULL,
+      used_at    TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `).run()
+  // Per-route hourly buckets for the rare auth paths (register/forgot), so
+  // account-creation and mail-sending cannot be farmed from one IP.
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS route_limits (
+      route       TEXT NOT NULL,
+      ip          TEXT NOT NULL,
+      window_start INTEGER NOT NULL,
+      count       INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (route, ip, window_start)
+    )
+  `).run()
+}
+
+/** Count one hit on a per-route hourly bucket; returns the new count. */
+export async function hitRouteLimit(db: D1Database, route: string, ip: string, windowStart: number): Promise<number> {
+  const row = await db.prepare(
+    `INSERT INTO route_limits (route, ip, window_start, count) VALUES (?, ?, ?, 1)
+     ON CONFLICT(route, ip, window_start) DO UPDATE SET count = count + 1
+     RETURNING count`
+  ).bind(route, ip, windowStart).first<{ count: number }>()
+  return row?.count ?? 1
 }
 
 /** Standalone bootstrap for the events table (SSE self-heals on open). */
@@ -1186,6 +1237,75 @@ export async function listAuditRows(db: D1Database, limit = 100): Promise<AuditR
      FROM admin_audit ORDER BY created_at DESC, rowid DESC LIMIT ?`
   ).bind(Math.min(Math.max(limit, 1), 500)).all<AuditRow>()
   return results ?? []
+}
+
+/* -- Login lockout (v4.3) -- */
+
+export const LOGIN_MAX_FAILURES = 5
+export const LOGIN_LOCK_MINUTES = 15
+
+/** Parse either an ISO timestamp (…Z) or a SQLite datetime('now') string. */
+function parseTs(s: string): number {
+  const t = s.replace(' ', 'T')
+  return new Date(t.endsWith('Z') ? t : t + 'Z').getTime()
+}
+
+/** Is this email locked out right now? */
+export async function isLoginLocked(db: D1Database, email: string): Promise<boolean> {
+  const row = await db.prepare(`SELECT locked_until FROM login_attempts WHERE email = ?`).bind(email).first<{ locked_until: string | null }>()
+  if (!row?.locked_until) return false
+  const until = parseTs(row.locked_until)
+  return Number.isFinite(until) && until > Date.now()
+}
+
+/** Record a failed login; locks the email after LOGIN_MAX_FAILURES. */
+export async function recordLoginFailure(db: D1Database, email: string): Promise<{ failures: number; locked: boolean }> {
+  const row = await db.prepare(`SELECT failures FROM login_attempts WHERE email = ?`).bind(email).first<{ failures: number }>()
+  const failures = (row?.failures ?? 0) + 1
+  const locked = failures >= LOGIN_MAX_FAILURES
+  const lockUntil = locked ? new Date(Date.now() + LOGIN_LOCK_MINUTES * 60 * 1000).toISOString() : null
+  await db.prepare(
+    `INSERT INTO login_attempts (email, failures, locked_until, updated_at)
+     VALUES (?, ?, ?, datetime('now'))
+     ON CONFLICT(email) DO UPDATE SET failures = excluded.failures, locked_until = excluded.locked_until, updated_at = datetime('now')`
+  ).bind(email, failures, lockUntil).run()
+  return { failures, locked }
+}
+
+/** Clear the counter after a successful login (or a password reset). */
+export async function clearLoginFailures(db: D1Database, email: string): Promise<void> {
+  await db.prepare(`DELETE FROM login_attempts WHERE email = ?`).bind(email).run()
+}
+
+/* -- Refresh-token rotation + reuse detection (v4.3) -- */
+
+/**
+ * Rotation is delete-then-record: the consumed token is remembered, and if it
+ * (or any already-used token) is ever presented again the whole session family
+ * is destroyed: refresh tokens deleted + token version bumped. Returning
+ * 'reused' from getRefreshToken is the signal.
+ */
+export async function recordUsedRefreshToken(db: D1Database, tokenHash: string, userId: string): Promise<void> {
+  try {
+    await db.prepare(`INSERT OR IGNORE INTO used_refresh_tokens (token_hash, user_id) VALUES (?, ?)`).bind(tokenHash, userId).run()
+  } catch {
+    // best effort
+  }
+}
+
+/** Has this exact refresh token already been consumed? */
+export async function isRefreshTokenReused(db: D1Database, tokenHash: string): Promise<boolean> {
+  const row = await db.prepare(`SELECT token_hash FROM used_refresh_tokens WHERE token_hash = ?`).bind(tokenHash).first<{ token_hash: string }>()
+  return !!row
+}
+
+/**
+ * Who owned a consumed refresh token? At replay time the live row is long
+ * deleted, so the victim's id comes from the used-token record itself.
+ */
+export async function getUsedRefreshTokenOwner(db: D1Database, tokenHash: string): Promise<string | null> {
+  const row = await db.prepare(`SELECT user_id FROM used_refresh_tokens WHERE token_hash = ?`).bind(tokenHash).first<{ user_id: string }>()
+  return row?.user_id ?? null
 }
 
 /* -- Housekeeping (scheduled cleanup) -- */

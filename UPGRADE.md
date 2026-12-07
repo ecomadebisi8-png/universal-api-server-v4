@@ -95,8 +95,9 @@ signature verify — plus a registry entry (npm/PyPI) per SDK.)
 9. **Rate-limit headers** — `X-RateLimit-Limit/Remaining/Reset` + `Retry-After`
   on 429s (retry_after already exists in the body). 🟢
 
-10. **Per-route rate limits** — stricter limits on auth endpoints (10/min),
-  looser on health (300/min). 🟢
+10. **Per-route rate limits** — ✅ SHIPPED in v4.3 as hourly per-IP buckets on
+  register/forgot (D1-first, `REGISTER_LIMIT_HOURLY` / `FORGOT_LIMIT_HOURLY`);
+  login's protection is the lockout instead.
 
 11. **Idempotency keys** — `Idempotency-Key` header on POST endpoints, stored in
   D1 for 24h, replay the original response. 🟡
@@ -138,6 +139,24 @@ signature verify — plus a registry entry (npm/PyPI) per SDK.)
 
 23. **Feature flags** — per-user/per-key boolean flags from D1, checked in
   middleware. 🟡
+
+## v4.3 — Auth hardening — ✅ SHIPPED (2026-12-07)
+
+Login lockout (5 failed passwords per email → 15-minute lock, `429
+account_locked`), OTP resend cooldown (one code per 60s per email), refresh-token
+reuse detection (replaying a consumed token signs out every session), per-route
+hourly limits on register/forgot, structured error codes. Console: paste &
+activate any API key (validated live against `/ai/quota`) + compact key-swap box
+on the AI page. **134/134 live tests.** See CHANGELOG [4.3.0].
+
+Repo note: the console-only release previously tagged v4.3.0 was renamed
+**v4.2.1** (API stayed 4.2.0), so the worker carries 4.3.0.
+
+## v4.4 — Email delivery (NEXT)
+
+Real OTP + password-reset emails via Brevo (then `DEV_OTP_ECHO` → false), email
+verification, security-alert emails, then the `uas-default` LoRA training run
+(Hugging Face AutoTrain → `wrangler ai finetune`).
 
 ## v4.0 — Platform thinking
 

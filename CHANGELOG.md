@@ -52,7 +52,62 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
-## [4.3.0] — 2026-12-06 · console release (API stays 4.2.0)
+## [4.3.0] — 2026-12-07 · auth hardening + paste-any-key console · 134/134 live
+
+Deploy `d7f00ee7`. The console release formerly tagged v4.3.0 was renamed to
+**v4.2.1** (console-only, API stayed 4.2.0) so the worker now takes 4.3.0.
+
+**Server — auth hardening (PLAN-v4 PART B: security before features):**
+
+- **Login lockout** — 5 failed passwords on one email locks it for 15 minutes
+  (`429 account_locked`, with `retry_after_minutes` and an `attempts_left`
+  hint on the 401s before the lock). The lock is checked *before* the password
+  comparison, so a locked email can't be probed. A successful login clears the
+  counter.
+- **Refresh-token reuse detection (RTR)** — a consumed refresh token stays
+  recorded; replaying it burns the whole family: every refresh token for that
+  user deleted + token version bumped, so live access tokens die too
+  (`401 refresh_reuse_detected` → then `401 token_revoked` on old access
+  tokens). The user can log back in normally afterwards.
+- **OTP resend cooldown** — `/auth/send-otp` mints a new code only 60s after
+  the newest unused one (`429 otp_resend_cooldown`, `retry_after_seconds`),
+  so the endpoint can't be used as a mail cannon before Brevo lands.
+- **Per-route hourly limits** — D1-first counters on the two paths that cost
+  real resources: `/auth/register` (default 20/h per IP) and `/auth/forgot`
+  (default 10/h). Login deliberately stays on the lockout instead. Tunable via
+  `REGISTER_LIMIT_HOURLY` / `FORGOT_LIMIT_HOURLY` vars (this worker runs
+  200/60 so the test suite survives; tighten toward the defaults when the API
+  opens to strangers). Fails open on D1 errors — a limiter outage must not
+  take the API down.
+- New error codes: `account_locked`, `refresh_reuse_detected`,
+  `otp_resend_cooldown`, `route_rate_limited`, `invalid_credentials`.
+- New tables: `login_attempts`, `used_refresh_tokens`, `route_limits` (all
+  created idempotently at boot on the existing D1; no migration command).
+
+**Console — paste & activate any key (your "use api keys to talk to ai" ask):**
+
+- `api-keys.html` gains a **Paste & activate any key** card: paste any key you
+  own (default, personal, or app-scoped) and *Test & activate* proves it
+  against the server with a raw `GET /api/v1/ai/quota` (which answers only
+  for a live key — no guessing from the string's shape), then it becomes the
+  key this browser sends on every X-API-Key call, AI playground included.
+  401 → clear "key rejected" toast. The result card shows class, permissions,
+  app scope, today's usage and last use.
+- `ai.html` gains a compact paste box in the session card — swap keys
+  mid-test without leaving the playground. Chat/embed/quota all run on the
+  active credential; the token-bar pill ("via user" / "via key") says which
+  one is live.
+
+**Tests:** `tests/test-v4.mjs` section 19 covers all three guards live —
+lockout (including "correct password refused while locked"), full reuse
+detection (rotate → replay → family burn → user can log back in), and the OTP
+cooldown. The suite now aborts cleanly with instructions if it ever meets the
+register route limit instead of crashing. **134/134 live.**
+SDK (uas-kestrel-12e461): **16/16** smoke steps against 4.3.0.
+
+**Docs:** README security section documents each guard + the new codes.
+
+## [4.2.1] — 2026-12-06 · console release (API stays 4.2.0)
 
 No server code changed — the worker is byte-identical to v4.2.0. This release
 is the console + SDK catch-up, plus the AI research you asked for.

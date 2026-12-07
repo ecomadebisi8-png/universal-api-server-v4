@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.2.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+**v4.3.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile)
@@ -115,9 +115,9 @@ debugging timezone bugs.
 
 | Method | Endpoint | Auth | Body / notes |
 |---|---|---|---|
-| POST | `/register` | — | `{email, password}` → `{access_token, refresh_token, user, default_key}` |
-| POST | `/login` | — | `{email, password}` → same shape; `default_key` returned here too |
-| POST | `/refresh` | — | `{refresh_token}` → new token pair |
+| POST | `/register` | — | `{email, password}` → `{access_token, refresh_token, user, default_key}`; hourly per-IP limit (v4.3) |
+| POST | `/login` | — | `{email, password}` → same shape; `default_key` returned here too. 5 failures locks the email 15 min (`429 account_locked`, v4.3) |
+| POST | `/refresh` | — | `{refresh_token}` → new token pair. Rotating: replaying a consumed token signs out every session (`401 refresh_reuse_detected`, v4.3) |
 | POST | `/logout` | JWT | forgets this device's session |
 | POST | `/logout-all` | JWT | revokes every refresh token AND every access token (pv bump) |
 | POST | `/change-password` | JWT | `{current_password, new_password}` — kills every session (v4.1) |
@@ -126,7 +126,7 @@ debugging timezone bugs.
 | GET | `/sessions` | JWT | your live devices with labels; `?refresh_token=` flags the current one (v4.1) |
 | DELETE | `/sessions/:id` | JWT | sign out one device (v4.1) |
 | DELETE | `/account` | JWT | self-serve deletion — `{password}`; cascade erases keys, sessions, conversations, webhooks (v4.1) |
-| POST | `/send-otp` | — | email a 6-digit code (10 min TTL; login codes are echoed while `DEV_OTP_ECHO=true`) |
+| POST | `/send-otp` | — | email a 6-digit code (10 min TTL; login codes are echoed while `DEV_OTP_ECHO=true`); one new code per 60s per email (`429 otp_resend_cooldown`, v4.3) |
 | POST | `/verify-otp` | — | `{email, code}` → logs in with a fresh token pair |
 | GET | `/me` | JWT | the authenticated user |
 | GET | `/api/v1/auth/api-keys` | JWT | list your keys (masked) |
@@ -435,12 +435,12 @@ one page per module, all talking to the live worker:
 | `index.html` | the console home / feature map |
 | `status.html` | live heartbeat, version, uptime, D1 state |
 | `auth.html` | register, login, OTP, change password, password reset, your live sessions (per-device sign-out), account deletion |
-| `api-keys.html` | list keys, create app-scoped keys, the default-key card (reveal/copy/rotate/use-as-active) |
+| `api-keys.html` | list keys, create app-scoped keys, the default-key card (reveal/copy/rotate/use-as-active), **paste & activate any key** (validated against the server before it goes live) |
 | `apps.html` | create apps, mint app keys, tag and remove apps |
 | `sandbox.html` | every endpoint as a clickable form — fastest way to try an endpoint |
 | `database.html` | create/read/delete items; see which app scope returned them |
 | `admin.html` | stats, users (suspend/ban/reactivate/force-logout/delete), roles, logs, the admin grants card (owner-only minting), audit trail, data export |
-| `ai.html` | AI playground — model dropdown (live catalog + curated), streaming chat, conversations that resume across devices/reloads, memory manager, OpenAI-compat copy |
+| `ai.html` | AI playground — model dropdown (live catalog + curated), streaming chat, conversations that resume across devices/reloads, memory manager, OpenAI-compat copy, compact key-swap box in the session card |
 | `events.html` | live SSE stream + cursor sync playground |
 | `webhooks.html` | register webhooks (secret reveal), event catalog, per-webhook outbox with status/attempts/error, signed test, pause/resume/delete, copy-paste Node verifier, **built-in test inbox** (one-click "Create webhook → inbox" → verified landings with signatures) |
 
@@ -551,6 +551,9 @@ A comment is kept in `src/index.ts`.
 - `webhooks` — subscriptions (url, events JSON, secret hash, active)
 - `webhook_deliveries` — the outbox (event snapshot, status, attempts, http code, error, next_retry_at)
 - `ai_conversations` / `ai_messages` / `ai_memory` — chat threads and remembered facts (v3.6)
+- `login_attempts` — per-email failure counter + lock deadline (v4.3)
+- `used_refresh_tokens` — consumed refresh tokens, so a replay is detectable (v4.3)
+- `route_limits` — per-route hourly buckets for register/forgot (v4.3)
 
 Password hashing = PBKDF2-SHA256, 100k+ iterations. API keys and webhook
 secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
@@ -588,6 +591,17 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
   grants via `POST /api/v1/admin/admins`, and a password change, logout-all,
   password reset or admin role change invalidates every access token
   instantly through the token version (`pv`) check
+- **Login lockout** (v4.3) — 5 failed passwords lock an email for 15 minutes,
+  checked before the password comparison so a lock can't be probed away
+- **Refresh-token reuse detection** (v4.3) — presenting a consumed refresh
+  token burns the whole family (all refresh tokens deleted + `pv` bump), so a
+  stolen refresh token can't be replayed even once
+- **OTP resend cooldown** (v4.3) — one new code per 60s per email, so the OTP
+  endpoint can't mail-bomb
+- **Per-route hourly limits** (v4.3) — register (default 20/h) and forgot
+  (default 10/h) per IP, D1-first so they hold across isolates; override with
+  `REGISTER_LIMIT_HOURLY` / `FORGOT_LIMIT_HOURLY`. The limiter fails open — a
+  D1 blip never blocks logins
 - File reads (avatars) are gated through signed URLs — the B2 bucket is
   private, the URL is the only door
 
@@ -604,9 +618,13 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
   validation, self-serve account deletion — 94/94 live
 - **v4.2** — ✅ admin ops: user management (suspend/ban/reactivate/
   force-logout/delete), audit trail, data export, maintenance mode — 123/123 live
-- **v4.3+** — auth hardening (login lockout, OTP resend cooldown, refresh-token
-  reuse detection, HIBP password check, per-route rate limits, structured error
-  codes, Turnstile), then v4.4: real OTP email delivery via Brevo (flip
+- **v4.3** — ✅ auth hardening: login lockout (5 fails → 15 min), OTP resend
+  cooldown (60s), refresh-token reuse detection (family burn), per-route hourly
+  limits on register/forgot, structured error codes — 134/134 live. Console:
+  paste & activate any API key (validated live), compact key-swap box on the
+  AI page
+- **remaining hardening** — HIBP breached-password check, Turnstile on auth
+  endpoints; then v4.4: real OTP email delivery via Brevo (flip
   `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
   (Hugging Face AutoTrain → `wrangler ai finetune`)
 - **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
@@ -658,7 +676,7 @@ src/version.ts      VERSION + uptime helpers
 src/routes/         one file per module (auth, ai, apps, db, events, webhooks…)
 src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store…
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v4.mjs — 123/123; older suites kept as history) + results files
+tests/              live test suites (test-v4.mjs — 134/134; older suites kept as history) + results files
 examples/           node-usage.mjs + python-usage.py — real usage, end to end
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README
