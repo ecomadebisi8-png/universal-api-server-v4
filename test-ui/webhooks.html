@@ -266,8 +266,14 @@ if (digest !== v) reject('forged')
 
   document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('inbox-url-label').textContent = inboxUrl()
-    if (Store.token) { listWebhooks(); loadCatalog(); loadInbox() }
+    if (Store.token) {
+      listWebhooks(); loadCatalog(); loadInbox()
+      // v4.3: the outbox keeps itself fresh (skipped while the tab is hidden)
+      AutoRefresh.register('webhooks-list', listWebhooks, 30000)
+      AutoRefresh.register('webhooks-inbox', loadInbox, 15000)
+    }
   })
+  window.addEventListener('pagehide', () => AutoRefresh.stopAll())
 </script>
 </body>
 </html>

@@ -130,6 +130,9 @@
     Store.base = document.getElementById('base-url').value
     toast('ok', 'Base URL saved', Store.base)
     loadHealth()
+  // v4.3: the dashboard keeps itself fresh (skipped while the tab is hidden)
+  AutoRefresh.register('dash-health', loadHealth, 30000)
+  window.addEventListener('pagehide', () => AutoRefresh.stopAll())
   }
   async function loadHealth() {
     const r = await api('GET', '/')
@@ -145,6 +148,9 @@
     document.getElementById('h-db').textContent = `database: ${d.db || 'unknown'}`
   }
   loadHealth()
+  // v4.3: the dashboard keeps itself fresh (skipped while the tab is hidden)
+  AutoRefresh.register('dash-health', loadHealth, 30000)
+  window.addEventListener('pagehide', () => AutoRefresh.stopAll())
 </script>
 </body>
 </html>

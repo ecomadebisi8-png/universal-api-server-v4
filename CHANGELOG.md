@@ -52,6 +52,48 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.3.0] — 2026-12-06 · console release (API stays 4.2.0)
+
+No server code changed — the worker is byte-identical to v4.2.0. This release
+is the console + SDK catch-up, plus the AI research you asked for.
+
+### AI chat continuity (ai.html)
+- **Your open chat is remembered.** Reload the page, close the tab, switch
+  devices — the last conversation re-opens with its full history and a
+  "resumed" banner (stored per-browser, data still lives server-side, so it
+  follows the account). The selected chat is highlighted in the list.
+- **Close chat** button: detach from the saved thread and go back to
+  stateless mode.
+- Messages now carry timestamps; the model choice persists in the browser.
+
+### Model picker + catalog research
+- The free-text model input became a **dropdown**: a curated set (Llama 3.1
+  8B / 3.3 70B / 4 Scout, DeepSeek V4 Flash + R1 Distill, Qwen 3.8 + Coder,
+  GPT-OSS 120B, GLM 5.3 Flash, Granite Micro) merged with whatever
+  `GET /api/v1/ai/models` advertises live, so new models appear without a
+  code change. ↻ models re-fetches the catalog.
+- README §4 gained the full table (context windows + best-for); the chat
+  endpoint already accepted every one of these ids.
+
+### Auto-refresh everywhere (app.js `AutoRefresh`)
+- Pages register a fetcher + interval and the data keeps itself fresh: AI
+  quota + chats + memory (30s/60s), admin stats + grants + audit (30s),
+  apps list (30s), webhooks list + inbox (30s/15s), dashboard health (30s).
+  Ticks are skipped while the tab is hidden, timers stop on pagehide.
+
+### Credential enforcement made visible
+- The token bar now shows **which credential is on the wire** — `via user`
+  (JWT) or `via key` (API key) — with a one-click switch. `api()` prefers
+  `X-API-Key` only when a page asks or the browser opted in, so user-scoped
+  pages (conversations, keys, admin, profile) never leak through a key by
+  accident.
+
+### Docs
+- README: model table, UI table rows for the new cards, quickstart chat body
+  fixed to the real `messages[]` contract, credential/auto-refresh §6 notes.
+
+---
+
 ## [4.1.0] — 2026-12-05
 
 "Your account is actually yours" — password reset, per-device sessions,

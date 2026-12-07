@@ -69,7 +69,7 @@ curl -s https://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/apps
 # 4. Chat with the built-in AI (uses the key or JWT)
 curl -s https://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/ai/chat \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"message":"Explain D1 to me like I am 12","model":"@cf/meta/llama-3.1-8b-instruct"}'
+  -d '{"messages":[{"role":"user","content":"Explain D1 to me like I am 12"}],"model":"@cf/meta/llama-3.1-8b-instruct"}'
 ```
 
 That's the whole loop: **account → data → app keys → AI**. Everything below is
@@ -193,9 +193,30 @@ POST /v1/chat/completions     # { "model": "llama-3.1-8b-instruct", "messages": 
 GET  /v1/models
 ```
 
-Model catalog: Llama 3.1 8B (chat, default), BGE (embeddings), Whisper
-(transcription), LLama Guard (safety classification). Responses stream over
-SSE so the test UI typewriter effect is the server, not a fake.
+### Which AI models you can pick (v4.3 console)
+
+The chat endpoint accepts **any model id in the Workers AI catalog** — the
+console's model dropdown ships with a curated set, then appends anything the
+live catalog advertises, so new models appear without a code change:
+
+| Model id | Best for | Context |
+|---|---|---|
+| `@cf/meta/llama-3.1-8b-instruct-fp8` | fast + cheap default-class chat | 128K |
+| `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | strong all-rounder | 24K |
+| `@cf/meta/llama-4-scout-17b-16e-instruct` | tool use, big context | 131K |
+| `@cf/deepseek-ai/deepseek-v4-flash-0731` | huge context, agentic | 1M |
+| `@cf/deepseek-ai/deepseek-r1-distill-qwen-32b` | reasoning / hard problems | 128K |
+| `@cf/qwen/qwen3.8-27b` | multilingual + vision input | 262K |
+| `@cf/qwen/qwen2.5-coder-32b-instruct` | code | 33K |
+| `@cf/openai/gpt-oss-120b` | OpenAI open weights | 128K |
+| `@cf/zai-org/glm-5.3-flash` | cheap 1M-context chat | 1M |
+| `@cf/ibm-granite/granite-4.0-h-micro` | tiny, reliable (also the memory extractor) | 131K |
+
+Embeddings: `@cf/baai/bge-base-en-v1.5` (default, 768-dim) and
+`@cf/qwen/qwen3-embedding-0.6b` are both available via `POST /api/v1/ai/embed`.
+`GET /api/v1/ai/models` returns the live catalog with public quotas — it is the
+source the dropdown merges with. Responses stream over SSE, so the console's
+typewriter effect is the server, not a fake.
 
 ### Events — the real-time bus — `/api/v1`
 
@@ -413,19 +434,24 @@ one page per module, all talking to the live worker:
 |---|---|
 | `index.html` | the console home / feature map |
 | `status.html` | live heartbeat, version, uptime, D1 state |
-| `auth.html` | register, login, OTP, change password — captures your token into the UI |
+| `auth.html` | register, login, OTP, change password, password reset, your live sessions (per-device sign-out), account deletion |
 | `api-keys.html` | list keys, create app-scoped keys, the default-key card (reveal/copy/rotate/use-as-active) |
 | `apps.html` | create apps, mint app keys, tag and remove apps |
 | `sandbox.html` | every endpoint as a clickable form — fastest way to try an endpoint |
 | `database.html` | create/read/delete items; see which app scope returned them |
-| `admin.html` | stats, users, roles, logs (admin role) |
-| `ai.html` | AI playground — streaming chat, conversations sidebar, memory manager, OpenAI-compat copy |
+| `admin.html` | stats, users (suspend/ban/reactivate/force-logout/delete), roles, logs, the admin grants card (owner-only minting), audit trail, data export |
+| `ai.html` | AI playground — model dropdown (live catalog + curated), streaming chat, conversations that resume across devices/reloads, memory manager, OpenAI-compat copy |
 | `events.html` | live SSE stream + cursor sync playground |
 | `webhooks.html` | register webhooks (secret reveal), event catalog, per-webhook outbox with status/attempts/error, signed test, pause/resume/delete, copy-paste Node verifier, **built-in test inbox** (one-click "Create webhook → inbox" → verified landings with signatures) |
 
 **Traffic light for tokens:** every page has a token bar. If a call returns
 `401`, log in on `auth.html` first; the bar shows whether you're using the JWT
-or an API key as the active credential.
+or an API key as the active credential — and the pill next to it
+(`via user` / `via key`) declares which one goes on the wire, switchable in one
+click. Every page also **auto-refreshes its own data** (quota, lists, stats,
+audit — skipped while the tab is hidden), so there's no reload button to hunt
+for. The `ai.html` chat **remembers which conversation you had open** and
+re-opens it with its full history on the next visit, on any device.
 
 ---
 

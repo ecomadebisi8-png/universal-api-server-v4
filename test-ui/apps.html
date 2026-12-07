@@ -220,8 +220,12 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    if (Store.token) listApps()
+    if (Store.token) {
+      listApps()
+      AutoRefresh.register('apps-list', listApps, 30000)
+    }
   })
+  window.addEventListener('pagehide', () => AutoRefresh.stopAll())
 </script>
 </body>
 </html>

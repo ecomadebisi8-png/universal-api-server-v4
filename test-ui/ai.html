@@ -33,9 +33,10 @@
     <div class="card-title">🗂️ Your chats <span class="pill" style="color:var(--cyan)">v3.6 · synced</span></div>
     <div class="card-desc">Every chat is saved on the server — continue it here, or from any other device after logging in.</div>
     <div class="row" style="margin-top:10px">
-      <button class="btn primary" onclick="newConversation()">New chat</button>
-      <button class="btn ghost" onclick="loadConversations()">Refresh</button>
-    </div>
+          <button class="btn primary" onclick="newConversation()">New chat</button>
+          <button class="btn ghost" onclick="loadConversations()">Refresh</button>
+          <button class="btn ghost" onclick="closeConversation()" title="Detach from the saved chat and go stateless">Close chat</button>
+        </div>
     <div class="record-grid" id="conv-grid" style="margin-top:10px"><div class="console-empty">// log in to see your chats</div></div>
   </div>
 
@@ -52,20 +53,24 @@
   </div>
 
   <div class="card">
-    <div class="card-title">💬 Chat <span class="small muted" id="conv-indicator">— no chat selected (stateless)</span></div>
-    <div class="card-desc">Prompt in, tokens out. Leave <span class="mono">model</span> blank for the fine-tuned default. Pick a chat on the left (or hit New chat) to continue it — history is replayed server-side, you only send the new message.</div>
-    <div class="chat-thread" id="chat-thread"><div class="console-empty">// select a chat to see its history, then send a message</div></div>
-    <label class="field-label" for="chat-msg">Message</label>
-    <textarea id="chat-msg" rows="3" placeholder="hey uas, who are you?"></textarea>
-    <label class="field-label" for="chat-model">Model (optional)</label>
-    <input id="chat-model" placeholder="@cf/meta/llama-3.1-8b-instruct-fp8">
-    <div class="row" style="margin-top:10px">
-      <button class="btn primary" onclick="sendChat()">Send</button>
-      <button class="btn ghost" onclick="sendChatStream()">Send (stream)</button>
+      <div class="card-title">💬 Chat <span class="small muted" id="conv-indicator">— no chat selected (stateless)</span></div>
+      <div class="card-desc">Prompt in, tokens out. Pick a chat on the left (or New chat) to continue it — history is replayed server-side, you only send the new message. Reload the page mid-chat and it resumes right where you left it, on any device.</div>
+      <div class="resume-banner" id="resume-banner" style="display:none"></div>
+      <div class="chat-thread" id="chat-thread"><div class="console-empty">// select a chat to see its history, then send a message</div></div>
+      <label class="field-label" for="chat-msg">Message</label>
+      <textarea id="chat-msg" rows="3" placeholder="hey uas, who are you?"></textarea>
+      <div class="row" style="margin-top:10px;align-items:flex-end">
+        <div style="flex:2;min-width:220px">
+          <label class="field-label" for="chat-model">Model</label>
+          <select id="chat-model"><option value="">server default (uas-default)</option></select>
+        </div>
+        <button class="btn ghost" style="flex:none" onclick="loadModelCatalog()" title="Re-fetch the live model catalog">↻ models</button>
+        <button class="btn" style="flex:none" onclick="sendChat()">Send</button>
+        <button class="btn primary" style="flex:none" onclick="sendChatStream()">Send (stream)</button>
+      </div>
+      <div class="small muted" style="margin-top:8px">Stream renders token-by-token; plain waits for the whole reply. The quota card and your chat list keep themselves fresh.</div>
+      <div class="chat-out" id="chat-out"><div class="console-empty">// the reply lands here</div></div>
     </div>
-    <div class="small muted" style="margin-top:8px">Stream renders token-by-token; plain waits for the whole reply.</div>
-    <div class="chat-out" id="chat-out"><div class="console-empty">// the reply lands here</div></div>
-  </div>
 
   <div class="card">
     <div class="card-title">🧮 Embeddings</div>
@@ -108,6 +113,10 @@
   .field-label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
   textarea,input[type=text],#chat-model{width:100%;background:var(--card);color:var(--foreground);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-family:inherit;font-size:14px;resize:vertical}
   #chat-model:focus{outline:none;border-color:var(--accent)}
+  select#chat-model{width:100%;background:var(--card);color:var(--foreground);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-family:var(--mono);font-size:12.5px}
+  .resume-banner{margin:0 0 10px;padding:8px 12px;border:1px dashed var(--border-strong);border-radius:10px;font-size:12.5px;color:var(--muted);background:rgba(34,211,238,0.05)}
+  .resume-banner b{color:var(--cyan)}
+  .msg .msg-time{font-size:10px;opacity:.75;margin-top:2px}
   .chat-out{margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:10px;min-height:48px;font-size:14px;white-space:pre-wrap}
   .chat-thread{margin-top:4px;margin-bottom:12px;max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:8px}
   .msg{padding:9px 12px;border:1px solid var(--border);border-radius:10px;font-size:14px;max-width:85%;white-space:pre-wrap}
@@ -116,7 +125,61 @@
 </style>
 <script src="assets/app.js"></script>
 <script>
-  function clearConsole() { document.getElementById('console').innerHTML = '<div class="console-empty">// responses appear here</div>' }
+  /* Safe by construction: static placeholder via textContent. */
+  function clearConsole() {
+    const body = document.getElementById('console')
+    const empty = document.createElement('div')
+    empty.className = 'console-empty'
+    empty.textContent = '// responses appear here'
+    body.replaceChildren(empty)
+  }
+
+  /* -- v4.3: model picker fed by the live catalog (+ a curated fallback) -- */
+  const CURATED_MODELS = [
+    ['', 'server default (uas-default)'],
+    ['@cf/meta/llama-3.1-8b-instruct-fp8', 'Llama 3.1 8B · fast + cheap'],
+    ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Llama 3.3 70B · strong all-rounder'],
+    ['@cf/meta/llama-4-scout-17b-16e-instruct', 'Llama 4 Scout 17B · 131K ctx + tools'],
+    ['@cf/deepseek-ai/deepseek-v4-flash-0731', 'DeepSeek V4 Flash · 1M ctx'],
+    ['@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', 'DeepSeek R1 Distill 32B · reasoning'],
+    ['@cf/qwen/qwen3.8-27b', 'Qwen 3.8 27B · 262K + vision'],
+    ['@cf/qwen/qwen2.5-coder-32b-instruct', 'Qwen 2.5 Coder 32B · code'],
+    ['@cf/openai/gpt-oss-120b', 'GPT-OSS 120B · OpenAI open weights'],
+    ['@cf/zai-org/glm-5.3-flash', 'GLM 5.3 Flash · 1M ctx'],
+    ['@cf/ibm-granite/granite-4.0-h-micro', 'Granite 4.0 Micro · tiny + reliable'],
+  ]
+
+  async function loadModelCatalog() {
+    const sel = document.getElementById('chat-model')
+    const keep = localStorage.getItem('uas_model') || ''
+    sel.innerHTML = CURATED_MODELS.map(([id, label]) =>
+      `<option value="${esc(id)}">${esc(label)}</option>`).join('')
+    if (keep && !CURATED_MODELS.some(([id]) => id === keep)) {
+      sel.innerHTML += `<option value="${esc(keep)}">${esc(keep)} (saved)</option>`
+    }
+    if (keep) sel.value = keep
+    // The public catalog endpoint is authoritative — it can deprecate ids, so
+    // mark anything it no longer advertises and append anything new.
+    const r = await api('GET', '/api/v1/ai/models', undefined, { noAuth: true })
+    consoleLog('console', 'GET', '/api/v1/ai/models', r)
+    const live = Array.isArray(r.data?.models) ? r.data.models : []
+    if (live.length) {
+      const known = new Set([...sel.options].map((o) => o.value).filter(Boolean))
+      for (const m of live) {
+        const id = typeof m === 'string' ? m : (m.id || m.name)
+        if (id && !known.has(id)) {
+          sel.innerHTML += `<option value="${esc(id)}">${esc(id)}</option>`
+          known.add(id)
+        }
+      }
+      if (keep) sel.value = keep
+    }
+  }
+
+  document.getElementById('chat-model').addEventListener('change', (e) => {
+    localStorage.setItem('uas_model', e.target.value)
+    toast('info', 'Model selected', e.target.value || 'server default (uas-default)')
+  })
 
   /* -- key plumbing -- */
   async function loadDefaultKey() {
@@ -209,39 +272,78 @@
   }
 
   async function selectConversation(conv) {
-    if (!conv) return
-    convId = conv.id
-    document.getElementById('conv-indicator').textContent = `— ${conv.title || 'chat'} (saved)`
-    const r = await api('GET', `/api/v1/ai/conversations/${conv.id}/messages`, { })
-    consoleLog('console', 'GET', `/api/v1/ai/conversations/${conv.id}/messages`, r)
-    renderThread(r.data?.messages ?? [])
-  }
+      if (!conv) return
+      convId = conv.id
+      Store.convId = conv.id
+      Store.convTitle = conv.title || 'chat'
+      document.getElementById('conv-indicator').textContent = `— ${conv.title || 'chat'} (saved)`
+      const r = await api('GET', `/api/v1/ai/conversations/${conv.id}/messages`, { })
+      consoleLog('console', 'GET', `/api/v1/ai/conversations/${conv.id}/messages`, r)
+      const messages = r.data?.messages ?? []
+      renderThread(messages)
+      // the resume banner: this chat was restored, not just opened
+      const banner = document.getElementById('resume-banner')
+      if (banner) {
+        if (messages.length) {
+          banner.innerHTML = `resumed <b>${esc(conv.title || 'chat')}</b> · ${messages.length} messages · follows your account on every device`
+          banner.style.display = ''
+        } else {
+          banner.style.display = 'none'
+        }
+      }
+      // highlight the selected card
+      document.getElementById('conv-grid')?.querySelectorAll('.record').forEach((card) => { card.style.borderColor = '' })
+      const idx = conversations.findIndex((c) => c.id === conv.id)
+      const cards = document.getElementById('conv-grid')?.querySelectorAll('.record') ?? []
+      if (cards[idx]) cards[idx].style.borderColor = 'var(--cyan)'
+    }
+
+    /** Detach from the saved chat: next sends go stateless (old behavior). */
+    function closeConversation() {
+      convId = null
+      Store.convId = ''
+      Store.convTitle = ''
+      document.getElementById('conv-indicator').textContent = '— no chat selected (stateless)'
+      document.getElementById('resume-banner').style.display = 'none'
+      document.getElementById('chat-thread').innerHTML = '<div class="console-empty">// stateless mode — send a message to chat without saving it</div>'
+      document.getElementById('conv-grid')?.querySelectorAll('.record').forEach((card) => { card.style.borderColor = '' })
+      toast('info', 'Stateless mode', 'Messages will not be saved until you pick a chat again')
+    }
+
+    /** Reopen the chat you were last in (survives reloads, follows the account). */
+    async function restoreLastConversation() {
+      const id = Store.convId
+      if (!id) return
+      const conv = conversations.find((c) => c.id === id) ?? { id, title: Store.convTitle || 'chat' }
+      selectConversation(conv)
+    }
 
   function renderThread(messages) {
-    const el = document.getElementById('chat-thread')
-    if (!messages.length) {
-      el.innerHTML = '<div class="console-empty">// this chat is empty — send the first message</div>'
-      return
+      const el = document.getElementById('chat-thread')
+      if (!messages.length) {
+        el.innerHTML = '<div class="console-empty">// this chat is empty — send the first message</div>'
+        return
+      }
+      // untrusted server output → esc() everything before touching innerHTML
+      el.innerHTML = messages.map((m) => `
+        <div class="msg ${m.role === 'user' ? 'msg-user' : 'msg-ai'}">
+          <div class="small muted">${m.role === 'user' ? 'you' : 'uas AI'}<span class="msg-time"> · ${esc(fmtT(m.created_at))}</span></div>
+          <div>${esc(m.content)}</div>
+        </div>`).join('')
+      el.scrollTop = el.scrollHeight
     }
-    // untrusted server output → esc() everything before touching innerHTML
-    el.innerHTML = messages.map((m) => `
-      <div class="msg ${m.role === 'user' ? 'msg-user' : 'msg-ai'}">
-        <div class="small muted">${m.role === 'user' ? 'you' : 'uas AI'}</div>
-        <div>${esc(m.content)}</div>
-      </div>`).join('')
-    el.scrollTop = el.scrollHeight
-  }
 
-  function appendToThread(role, content) {
-    const el = document.getElementById('chat-thread')
-    if (el.querySelector('.console-empty')) el.innerHTML = ''
-    const div = document.createElement('div')
-    div.className = `msg ${role === 'user' ? 'msg-user' : 'msg-ai'}`
-    div.innerHTML = `<div class="small muted">${role === 'user' ? 'you' : 'uas AI'}</div><div>${esc(content)}</div>`
-    el.appendChild(div)
-    el.scrollTop = el.scrollHeight
-    return div
-  }
+    function appendToThread(role, content) {
+      const el = document.getElementById('chat-thread')
+      if (el.querySelector('.console-empty')) el.innerHTML = ''
+      const div = document.createElement('div')
+      div.className = `msg ${role === 'user' ? 'msg-user' : 'msg-ai'}`
+      // esc() on untrusted content before it touches innerHTML
+      div.innerHTML = `<div class="small muted">${role === 'user' ? 'you' : 'uas AI'}<span class="msg-time"> · ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span></div><div>${esc(content)}</div>`
+      el.appendChild(div)
+      el.scrollTop = el.scrollHeight
+      return div
+    }
 
   /* -- v3.6: user memory -- */
   async function loadMemory() {
@@ -375,8 +477,21 @@
     return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
   }
 
-  if (Store.token) { loadConversations(); loadMemory() }
-  setTimeout(refreshQuota, 80)
+  /* -- boot: restore the last chat, load the model picker, start auto-refresh -- */
+    loadModelCatalog()
+    if (Store.token) {
+      loadConversations().then(restoreLastConversation) // resume where you left off
+      loadMemory()
+      refreshQuota()
+      // v4.3: data keeps itself fresh (skipped while the tab is hidden)
+      AutoRefresh.register('ai-quota', refreshQuota, 30000)
+      AutoRefresh.register('ai-conversations', loadConversations, 30000)
+      AutoRefresh.register('ai-memory', loadMemory, 60000)
+    } else {
+      setTimeout(refreshQuota, 80)
+    }
+    // leaving the page must not leave timers running
+    window.addEventListener('pagehide', () => AutoRefresh.stopAll())
 </script>
 </body>
 </html>

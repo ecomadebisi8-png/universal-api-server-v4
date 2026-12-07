@@ -377,6 +377,16 @@
       else if (r.status === 404) toast('err', 'Not found', 'No grant with that id')
       else explain403('Revoking admins', r)
     }
+  /* -- v4.3: keep the console's own data fresh (skipped while hidden) -- */
+  document.addEventListener('DOMContentLoaded', () => {
+    if (Store.token) {
+      AutoRefresh.register('admin-stats', adminStats, 30000)
+      AutoRefresh.register('admin-grants', loadAdmins, 30000)
+      AutoRefresh.register('admin-audit', loadAudit, 30000)
+    }
+  })
+  window.addEventListener('pagehide', () => AutoRefresh.stopAll())
+
   /** Short, readable timestamp: 20 Nov 2026, 07:22 */
   function fmtTs(ts) {
     if (!ts) return '—'
