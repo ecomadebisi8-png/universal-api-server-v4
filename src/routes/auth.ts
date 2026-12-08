@@ -29,6 +29,9 @@ import {
   getRefreshToken,
   getUsedRefreshTokenOwner,
   isLoginLocked,
+  formatCountdown,
+  lockRemainingSeconds,
+  loginLockoutPolicy,
   isRefreshTokenReused,
   listSessionRows,
   logRequest,
@@ -138,27 +141,48 @@ auth.post('/login', async (c) => {
     return c.json({ error: 'Invalid credentials' }, 401)
   }
 
-  // v4.3: an email with too many failures is locked out before we even check
-  // the password (so a lockout can't be probed away).
-  if (await isLoginLocked(c.env.DB, body.email)) {
+  // v4.3.1: lockout policy is env-configurable (ENABLE_LOGIN_RATE_LIMIT,
+  // MAX_LOGIN_ATTEMPTS, LOGIN_LOCKOUT_DURATION_SECONDS). The lock is checked
+  // before the password comparison, so a locked email can't be probed, and
+  // the remaining time always comes from the ORIGINAL locked_until timestamp
+  // (attempts during a lock never extend it).
+  const policy = loginLockoutPolicy(c.env)
+  if (policy.enabled && (await isLoginLocked(c.env.DB, body.email))) {
+    const remain = await lockRemainingSeconds(c.env.DB, body.email)
     return c.json(
-      { error: 'Too many failed attempts. Try again in 15 minutes.', code: 'account_locked', retry_after_minutes: 15 },
+      {
+        error: `Too many failed attempts. Please try again in ${formatCountdown(remain)}.`,
+        code: 'account_locked',
+        retry_after_seconds: remain,
+        retry_after_minutes: Math.ceil(remain / 60),
+      },
       429
     )
   }
 
   const ok = await verifyPassword(body.password, user.password_hash)
   if (!ok) {
-    const attempt = await recordLoginFailure(c.env.DB, body.email)
-    if (attempt.locked) {
+    if (policy.enabled) {
+      const attempt = await recordLoginFailure(c.env.DB, body.email, policy)
+      if (attempt.locked) {
+        return c.json(
+          {
+            error: `Too many failed attempts. Please try again in ${formatCountdown(attempt.lockSeconds)}.`,
+            code: 'account_locked',
+            retry_after_seconds: attempt.lockSeconds,
+            retry_after_minutes: Math.ceil(attempt.lockSeconds / 60),
+          },
+          429
+        )
+      }
       return c.json(
-        { error: 'Too many failed attempts. This email is locked for 15 minutes.', code: 'account_locked', retry_after_minutes: 15 },
-        429
+        { error: 'Invalid credentials', code: 'invalid_credentials', attempts_left: Math.max(0, policy.maxAttempts - attempt.failures) },
+        401
       )
     }
-    return c.json({ error: 'Invalid credentials', code: 'invalid_credentials', attempts_left: Math.max(0, 5 - attempt.failures) }, 401)
+    return c.json({ error: 'Invalid credentials', code: 'invalid_credentials' }, 401)
   }
-  await clearLoginFailures(c.env.DB, body.email)
+  if (policy.enabled) await clearLoginFailures(c.env.DB, body.email)
 
   // v4.2: a suspended or banned account cannot log in at all (admins move
   // accounts between states and kill their sessions in the same action).

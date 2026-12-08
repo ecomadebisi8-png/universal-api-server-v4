@@ -33,10 +33,11 @@
     <!-- Login -->
     <div class="card">
       <div class="card-title">🔑 Login</div>
-      <div class="card-desc">POST /api/v1/auth/login — issues a fresh token pair and a rotated refresh token.</div>
-      <div class="field"><label>Email</label><input class="input" id="lg-email" placeholder="you@example.com"></div>
-      <div class="field"><label>Password</label><input class="input" id="lg-password" placeholder="your password"></div>
-      <button class="btn primary" onclick="login()">Sign in</button>
+            <div class="card-desc">POST /api/v1/auth/login — issues a fresh token pair and a rotated refresh token. Too many wrong passwords locks the email (configurable on the server); the lockout shows a live seconds countdown below and never restarts while you keep trying.</div>
+            <div class="field"><label>Email</label><input class="input" id="lg-email" placeholder="you@example.com"></div>
+            <div class="field"><label>Password</label><input class="input" id="lg-password" placeholder="your password"></div>
+            <button class="btn primary" onclick="login()">Sign in</button>
+            <div id="lock-countdown" class="hint" style="margin-top:10px;min-height:22px;font-variant-numeric:tabular-nums"></div>
     </div>
 
     <!-- Me -->
@@ -194,13 +195,45 @@
     document.getElementById('ot-email').value = g('rg-email')
     toast('ok', 'Copied to login form', '')
   }
-  async function login() {
-    const body = { email: g('lg-email'), password: g('lg-password') }
-    if (!body.email || !body.password) return toast('err', 'Missing fields', 'Email and password required')
-    const r = await api('POST', '/api/v1/auth/login', body)
-    consoleLog('console', 'POST', '/api/v1/auth/login', r)
-    captureTokens(r.data)
-  }
+  /* v4.3.1: live lockout countdown — ticks down every second from the
+       server's retry_after_seconds (computed from the ORIGINAL unlock time),
+       so the badge matches what the server would answer on any new attempt. */
+    let lockTimer = null
+    function fmtClock(s) {
+      return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`
+    }
+    function stopLockCountdown(msg = '') {
+      if (lockTimer) { clearInterval(lockTimer); lockTimer = null }
+      const el = document.getElementById('lock-countdown')
+      if (el) { el.textContent = msg; el.style.color = msg ? 'var(--green)' : '' }
+    }
+    function startLockCountdown(seconds) {
+      const el = document.getElementById('lock-countdown')
+      if (!el) return
+      let left = Math.max(0, Math.ceil(Number(seconds) || 0))
+      if (lockTimer) clearInterval(lockTimer)
+      const tick = () => {
+        if (left <= 0) { stopLockCountdown('🔓 Lock expired — try signing in again'); return }
+        el.textContent = `🔒 Account locked — try again in ${fmtClock(left)}`
+        el.style.color = 'var(--red, #ef4444)'
+        left -= 1
+      }
+      tick()
+      lockTimer = setInterval(tick, 1000)
+    }
+    async function login() {
+      const body = { email: g('lg-email'), password: g('lg-password') }
+      if (!body.email || !body.password) return toast('err', 'Missing fields', 'Email and password required')
+      const r = await api('POST', '/api/v1/auth/login', body)
+      consoleLog('console', 'POST', '/api/v1/auth/login', r)
+      if (r.status === 429 && r.data?.code === 'account_locked') {
+        startLockCountdown(r.data.retry_after_seconds)
+        toast('err', 'Account locked', r.data?.error || 'Too many failed attempts')
+        return
+      }
+      stopLockCountdown()
+      captureTokens(r.data)
+    }
   async function me() {
     const r = await api('GET', '/api/v1/auth/me')
     consoleLog('console', 'GET', '/api/v1/auth/me', r)

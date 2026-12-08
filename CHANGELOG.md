@@ -52,6 +52,53 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.3.1] — 2026-12-08 · configurable lockout + exact seconds countdown · 138/138 live
+
+Two changes Temiloluwa requested before Brevo: the lockout must be fully
+configurable from wrangler vars, and the remaining time must show exact
+minutes+seconds without ever restarting.
+
+**Server — login lockout is now env-configurable** (`loginLockoutPolicy()` in
+`src/lib/db.ts`, vars in `wrangler.toml`):
+
+| Var | Default | What it does |
+|---|---|---|
+| `ENABLE_LOGIN_RATE_LIMIT` | `true` | `"false"`/`"0"`/`"off"` turns the whole feature off (verified live: 10 wrong passwords, zero locks) |
+| `MAX_LOGIN_ATTEMPTS` | `5` | failures before the lock; `attempts_left` counts down on each 401 before the lock |
+| `LOGIN_LOCKOUT_DURATION_SECONDS` | `900` | lock length in seconds; message counts from the ORIGINAL unlock time |
+
+**The countdown you asked for, exactly as specified:**
+
+- On lock — and on every attempt while locked — the error message carries the
+  real remaining time: `"Too many failed attempts. Please try again in 14m 59s."`
+  (`formatCountdown()`; under a minute it reads `"45s"`).
+- **The timer never restarts.** `locked_until` is only written when the lock
+  STARTS; attempts during a lock are rejected before any counter write, so the
+  countdown keeps draining. The suite proves it: attempt 2 while locked returns
+  a *smaller* `retry_after_seconds` than the lock moment, not a fresh 900.
+- **Auto-unlock gives a fresh set of attempts.** Bug found by the new tests:
+  the v4.3.0 counter stayed pinned at max after a lock expired, so the very
+  next single wrong password re-locked instantly. `recordLoginFailure()` now
+  resets the counter when the previous lock has expired (verified live with an
+  8-second temporary lock: expiry → correct password logs in → it takes a
+  fresh 2 wrong passwords to lock again).
+- Body carries `retry_after_seconds` (exact) + `retry_after_minutes` (ceil) so
+  clients can drive their own timers.
+
+**Console — auth.html lockout badge:** the login card shows a live ticking
+countdown (`🔒 Account locked — try again in 14m 59s`) driven by
+`retry_after_seconds`, going green (`🔓 Lock expired`) at zero and clearing on
+any successful sign-in.
+
+**Verification (all against the live worker):** production config 138/138 live
+tests (incl. the new countdown/no-restart/attempts_left asserts);
+`ENABLE_LOGIN_RATE_LIMIT=false` temp deploy → no lockout ever (4/4);
+`MAX_LOGIN_ATTEMPTS=2, LOGIN_LOCKOUT_DURATION_SECONDS=8` temp deploy →
+lock/auto-unlock/fresh-set all proven (9/9); production settings restored and
+re-verified live (the worker's own `retry_after_seconds` ticking down from
+Temiloluwa's manual test). SDK smoke unaffected (16/16 earlier against the same
+surface).
+
 ## [4.3.0] — 2026-12-07 · auth hardening + paste-any-key console · 134/134 live
 
 Deploy `d7f00ee7`. The console release formerly tagged v4.3.0 was renamed to

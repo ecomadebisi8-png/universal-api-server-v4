@@ -140,6 +140,18 @@ signature verify — plus a registry entry (npm/PyPI) per SDK.)
 23. **Feature flags** — per-user/per-key boolean flags from D1, checked in
   middleware. 🟡
 
+## v4.3.1 — Configurable lockout + exact countdown — ✅ SHIPPED (2026-12-08)
+
+Login lockout is now fully wrangler-var configurable
+(`ENABLE_LOGIN_RATE_LIMIT`, `MAX_LOGIN_ATTEMPTS`,
+`LOGIN_LOCKOUT_DURATION_SECONDS`; defaults true/5/900). The lockout message
+shows the exact remaining time (`14m 59s`, `retry_after_seconds`), the timer
+never restarts on retries, and an expired lock resets the counter to a fresh
+set of attempts (the v4.3.0 counter used to stay pinned at max, re-locking on
+the next single wrong password — fixed). Console: auth.html live countdown
+badge. 138/138 live; toggle-off and short-lock configs both verified with
+temporary deploys. See CHANGELOG [4.3.1].
+
 ## v4.3 — Auth hardening — ✅ SHIPPED (2026-12-07)
 
 Login lockout (5 failed passwords per email → 15-minute lock, `429

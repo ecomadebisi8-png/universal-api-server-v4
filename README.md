@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.3.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+**v4.3.1 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile)
@@ -116,7 +116,7 @@ debugging timezone bugs.
 | Method | Endpoint | Auth | Body / notes |
 |---|---|---|---|
 | POST | `/register` | — | `{email, password}` → `{access_token, refresh_token, user, default_key}`; hourly per-IP limit (v4.3) |
-| POST | `/login` | — | `{email, password}` → same shape; `default_key` returned here too. 5 failures locks the email 15 min (`429 account_locked`, v4.3) |
+| POST | `/login` | — | `{email, password}` → same shape; `default_key` returned here too. After `MAX_LOGIN_ATTEMPTS` failures the email locks for `LOGIN_LOCKOUT_DURATION_SECONDS` (default 5 / 900s); the error message carries the exact remaining time, e.g. `14m 59s`, and never restarts (`429 account_locked`, v4.3 — configurable since v4.3.1, see §15) |
 | POST | `/refresh` | — | `{refresh_token}` → new token pair. Rotating: replaying a consumed token signs out every session (`401 refresh_reuse_detected`, v4.3) |
 | POST | `/logout` | JWT | forgets this device's session |
 | POST | `/logout-all` | JWT | revokes every refresh token AND every access token (pv bump) |
@@ -434,7 +434,7 @@ one page per module, all talking to the live worker:
 |---|---|
 | `index.html` | the console home / feature map |
 | `status.html` | live heartbeat, version, uptime, D1 state |
-| `auth.html` | register, login, OTP, change password, password reset, your live sessions (per-device sign-out), account deletion |
+| `auth.html` | register, login, OTP, change password, password reset, your live sessions (per-device sign-out), account deletion; the login card shows a **live lockout countdown** when the account is locked, ticking down to zero |
 | `api-keys.html` | list keys, create app-scoped keys, the default-key card (reveal/copy/rotate/use-as-active), **paste & activate any key** (validated against the server before it goes live) |
 | `apps.html` | create apps, mint app keys, tag and remove apps |
 | `sandbox.html` | every endpoint as a clickable form — fastest way to try an endpoint |
@@ -591,8 +591,13 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
   grants via `POST /api/v1/admin/admins`, and a password change, logout-all,
   password reset or admin role change invalidates every access token
   instantly through the token version (`pv`) check
-- **Login lockout** (v4.3) — 5 failed passwords lock an email for 15 minutes,
-  checked before the password comparison so a lock can't be probed away
+- **Login lockout** (v4.3, configurable since v4.3.1) — after
+  `MAX_LOGIN_ATTEMPTS` (default 5) failed passwords an email locks for
+  `LOGIN_LOCKOUT_DURATION_SECONDS` (default 900), checked before the password
+  comparison so a lock can't be probed away. The error message shows the exact
+  remaining time (`14m 59s`) via `retry_after_seconds`, the timer never
+  restarts on retries, and after it expires the counter resets to a fresh set
+  of attempts. `ENABLE_LOGIN_RATE_LIMIT=false` turns the whole feature off
 - **Refresh-token reuse detection** (v4.3) — presenting a consumed refresh
   token burns the whole family (all refresh tokens deleted + `pv` bump), so a
   stolen refresh token can't be replayed even once
@@ -618,11 +623,16 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
   validation, self-serve account deletion — 94/94 live
 - **v4.2** — ✅ admin ops: user management (suspend/ban/reactivate/
   force-logout/delete), audit trail, data export, maintenance mode — 123/123 live
-- **v4.3** — ✅ auth hardening: login lockout (5 fails → 15 min), OTP resend
+- **v4.3** — ✅ auth hardening: login lockout, OTP resend
   cooldown (60s), refresh-token reuse detection (family burn), per-route hourly
   limits on register/forgot, structured error codes — 134/134 live. Console:
   paste & activate any API key (validated live), compact key-swap box on the
   AI page
+- **v4.3.1** — ✅ configurable lockout: `ENABLE_LOGIN_RATE_LIMIT` /
+  `MAX_LOGIN_ATTEMPTS` / `LOGIN_LOCKOUT_DURATION_SECONDS` vars, exact
+  minutes+seconds countdown that never restarts, auto-unlock resets the
+  counter to a fresh set of attempts, live countdown badge on auth.html —
+  138/138 live
 - **remaining hardening** — HIBP breached-password check, Turnstile on auth
   endpoints; then v4.4: real OTP email delivery via Brevo (flip
   `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
@@ -666,7 +676,12 @@ Required environment (wrangler.toml `[vars]` / secrets):
 bucket name (avatars), `WEBHOOKS_ENABLED` (kill switch), `ADMIN_EMAILS`
 (the owner list), `DEV_OTP_ECHO` (`true` echoes OTP codes in responses so the
 login/reset flows are usable before email delivery lands in v4.4),
-`MAINTENANCE_MODE` (`true` closes the public API while admins keep working).
+`MAINTENANCE_MODE` (`true` closes the public API while admins keep working),
+`ENABLE_LOGIN_RATE_LIMIT` (`false` disables login lockout entirely),
+`MAX_LOGIN_ATTEMPTS` (default 5), `LOGIN_LOCKOUT_DURATION_SECONDS` (default
+900 — the lockout length; the error message shows the exact time left, e.g.
+`14m 59s`). All are plain `[vars]` in wrangler.toml — change and redeploy, no
+code edit.
 
 ## 16. Repo map
 

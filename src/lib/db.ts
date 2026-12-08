@@ -1239,10 +1239,38 @@ export async function listAuditRows(db: D1Database, limit = 100): Promise<AuditR
   return results ?? []
 }
 
-/* -- Login lockout (v4.3) -- */
+/* -- Login lockout (v4.3; env-configurable since v4.3.1) -- */
 
-export const LOGIN_MAX_FAILURES = 5
-export const LOGIN_LOCK_MINUTES = 15
+/** Defaults when the vars are absent: 5 failures locks the email for 15 minutes. */
+export const LOGIN_DEFAULT_MAX_ATTEMPTS = 5
+export const LOGIN_DEFAULT_LOCK_SECONDS = 900
+
+export interface LockoutPolicy {
+  /** ENABLE_LOGIN_RATE_LIMIT — 'false'/'0'/'off'/'no' turns the whole feature off */
+  enabled: boolean
+  /** MAX_LOGIN_ATTEMPTS — failures before the lock (default 5) */
+  maxAttempts: number
+  /** LOGIN_LOCKOUT_DURATION_SECONDS — lock length (default 900 = 15 min) */
+  lockSeconds: number
+}
+
+/** Read the lockout policy from the worker env, with safe fallbacks. */
+export function loginLockoutPolicy(env: {
+  ENABLE_LOGIN_RATE_LIMIT?: string
+  MAX_LOGIN_ATTEMPTS?: string
+  LOGIN_LOCKOUT_DURATION_SECONDS?: string
+}): LockoutPolicy {
+  const off = ['false', '0', 'off', 'no', 'disabled'].includes(
+    (env.ENABLE_LOGIN_RATE_LIMIT ?? '').trim().toLowerCase()
+  )
+  const max = Number(env.MAX_LOGIN_ATTEMPTS)
+  const sec = Number(env.LOGIN_LOCKOUT_DURATION_SECONDS)
+  return {
+    enabled: !off,
+    maxAttempts: Number.isFinite(max) && max >= 1 ? Math.floor(max) : LOGIN_DEFAULT_MAX_ATTEMPTS,
+    lockSeconds: Number.isFinite(sec) && sec >= 1 ? Math.floor(sec) : LOGIN_DEFAULT_LOCK_SECONDS,
+  }
+}
 
 /** Parse either an ISO timestamp (…Z) or a SQLite datetime('now') string. */
 function parseTs(s: string): number {
@@ -1250,26 +1278,59 @@ function parseTs(s: string): number {
   return new Date(t.endsWith('Z') ? t : t + 'Z').getTime()
 }
 
-/** Is this email locked out right now? */
-export async function isLoginLocked(db: D1Database, email: string): Promise<boolean> {
-  const row = await db.prepare(`SELECT locked_until FROM login_attempts WHERE email = ?`).bind(email).first<{ locked_until: string | null }>()
-  if (!row?.locked_until) return false
-  const until = parseTs(row.locked_until)
-  return Number.isFinite(until) && until > Date.now()
+/** "14m 59s" (or "45s") — the exact remaining time, as the user asked for. */
+export function formatCountdown(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds))
+  if (s < 60) return `${s}s`
+  return `${Math.floor(s / 60)}m ${s % 60}s`
 }
 
-/** Record a failed login; locks the email after LOGIN_MAX_FAILURES. */
-export async function recordLoginFailure(db: D1Database, email: string): Promise<{ failures: number; locked: boolean }> {
-  const row = await db.prepare(`SELECT failures FROM login_attempts WHERE email = ?`).bind(email).first<{ failures: number }>()
-  const failures = (row?.failures ?? 0) + 1
-  const locked = failures >= LOGIN_MAX_FAILURES
-  const lockUntil = locked ? new Date(Date.now() + LOGIN_LOCK_MINUTES * 60 * 1000).toISOString() : null
+/**
+ * Seconds left on an ACTIVE lock, computed from the original locked_until
+ * timestamp — never extended by later attempts. 0 when not locked.
+ */
+export async function lockRemainingSeconds(db: D1Database, email: string): Promise<number> {
+  const row = await db.prepare(`SELECT locked_until FROM login_attempts WHERE email = ?`).bind(email).first<{ locked_until: string | null }>()
+  if (!row?.locked_until) return 0
+  const until = parseTs(row.locked_until)
+  if (!Number.isFinite(until)) return 0
+  return Math.max(0, Math.ceil((until - Date.now()) / 1000))
+}
+
+/** Is this email locked out right now? */
+export async function isLoginLocked(db: D1Database, email: string): Promise<boolean> {
+  return (await lockRemainingSeconds(db, email)) > 0
+}
+
+/**
+ * Record a failed login; locks the email after `policy.maxAttempts`
+ * failures. Two rules this guarantees:
+ *
+ * - A lock is never extended: locked_until is only written when the lock
+ *   STARTS, so failed attempts during a lock (the route rejects those before
+ *   we get here, but defense in depth) cannot restart the timer.
+ * - An EXPIRED lock gives a fresh set of attempts: the counter resets to 0
+ *   before counting this failure, instead of staying stuck at maxAttempts
+ *   (which used to re-lock on the very next single wrong password).
+ */
+export async function recordLoginFailure(
+  db: D1Database,
+  email: string,
+  policy: LockoutPolicy
+): Promise<{ failures: number; locked: boolean; lockSeconds: number }> {
+  const row = await db.prepare(`SELECT failures, locked_until FROM login_attempts WHERE email = ?`).bind(email).first<{ failures: number; locked_until: string | null }>()
+  const prevLockMs = row?.locked_until ? parseTs(row.locked_until) : 0
+  const lockExpired = prevLockMs > 0 && prevLockMs <= Date.now()
+  const base = row && !lockExpired ? row.failures : 0 // expired lock → fresh set
+  const failures = base + 1
+  const locked = failures >= policy.maxAttempts
+  const lockUntil = locked ? new Date(Date.now() + policy.lockSeconds * 1000).toISOString() : null
   await db.prepare(
     `INSERT INTO login_attempts (email, failures, locked_until, updated_at)
      VALUES (?, ?, ?, datetime('now'))
      ON CONFLICT(email) DO UPDATE SET failures = excluded.failures, locked_until = excluded.locked_until, updated_at = datetime('now')`
   ).bind(email, failures, lockUntil).run()
-  return { failures, locked }
+  return { failures, locked, lockSeconds: policy.lockSeconds }
 }
 
 /** Clear the counter after a successful login (or a password reset). */

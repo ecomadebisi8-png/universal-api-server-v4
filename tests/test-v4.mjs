@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.3.0', r.data?.version === '4.3.0', `got ${r.data?.version}`)
+  ok('version is 4.3.1', r.data?.version === '4.3.1', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.3.0', r.status === 200 && spec?.info?.version === '4.3.0', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.3.1', r.status === 200 && spec?.info?.version === '4.3.1', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -436,13 +436,22 @@ async function main() {
   const lockEmail = `${RUN}lock@example.com`
   r = await req('POST', '/api/v1/auth/register', { body: { email: lockEmail, password: 'LockPass-123' } })
   ok('lockout-test user registered', r.status === 201, `got ${r.status}`)
-  // 5 wrong passwords: the 5th failure locks the email for 15 minutes
+  // 5 wrong passwords: the 5th failure locks the email for 15 minutes.
+  // Failures 1..4 return 401 with a shrinking attempts_left; the 5th locks.
+  let mid401 = null
   for (let i = 1; i <= 5; i++) {
     r = await req('POST', '/api/v1/auth/login', { body: { email: lockEmail, password: `wrong-${i}` } })
+    if (i === 3) mid401 = r
   }
+  ok('401 before the lock counts down attempts_left', mid401?.status === 401 && mid401?.data?.code === 'invalid_credentials' && mid401?.data?.attempts_left === 2, `got ${mid401?.status} left=${mid401?.data?.attempts_left}`)
   ok('5th failed login returns 429 account_locked', r.status === 429 && r.data?.code === 'account_locked', `got ${r.status} ${r.data?.code ?? ''}`)
+  ok('lock message shows the exact countdown (15m 0s)', /try again in 15m 0s/.test(r.data?.error ?? ''), `got: ${r.data?.error}`)
+  const lockRemain1 = r.data?.retry_after_seconds ?? 0
+  ok('retry_after_seconds ≈ 900', lockRemain1 >= 896 && lockRemain1 <= 900, `got ${lockRemain1}`)
   r = await req('POST', '/api/v1/auth/login', { body: { email: lockEmail, password: 'LockPass-123' } })
   ok('even the CORRECT password is refused while locked (429)', r.status === 429 && r.data?.code === 'account_locked', `got ${r.status}`)
+  const lockRemain2 = r.data?.retry_after_seconds ?? 0
+  ok('timer was NOT restarted by the attempt while locked', lockRemain2 < lockRemain1 && lockRemain2 >= 890, `first=${lockRemain1} second=${lockRemain2}`)
 
   // Refresh-token reuse detection: rotate once, then replay the old token.
   const reuseEmail = `${RUN}reuse@example.com`

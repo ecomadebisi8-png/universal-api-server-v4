@@ -47,6 +47,10 @@ export type Bindings = {
   /** v4.3 per-route hourly limit overrides (register / forgot) */
   REGISTER_LIMIT_HOURLY?: string
   FORGOT_LIMIT_HOURLY?: string
+  /** v4.3.1 login lockout policy: 'false' disables; max failures; lock seconds */
+  ENABLE_LOGIN_RATE_LIMIT?: string
+  MAX_LOGIN_ATTEMPTS?: string
+  LOGIN_LOCKOUT_DURATION_SECONDS?: string
 }
 
 export type Variables = {

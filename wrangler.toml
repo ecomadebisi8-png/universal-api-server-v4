@@ -25,6 +25,16 @@ DEV_OTP_ECHO = "true"
 # generous. Tighten these toward the defaults if the API opens to strangers.
 REGISTER_LIMIT_HOURLY = "200"
 FORGOT_LIMIT_HOURLY = "60"
+# v4.3.1 login lockout policy (fully configurable — defaults live in
+# src/lib/db.ts loginLockoutPolicy: 5 failures, 900 seconds).
+#   ENABLE_LOGIN_RATE_LIMIT    "false"/"0"/"off" turns the feature off entirely
+#   MAX_LOGIN_ATTEMPTS         failures before the lock (must be >= 1)
+#   LOGIN_LOCKOUT_DURATION_SECONDS  lock length in seconds
+# While locked, the error message shows the exact remaining time from the
+# ORIGINAL unlock timestamp; the timer is never restarted by new attempts.
+ENABLE_LOGIN_RATE_LIMIT = "true"
+MAX_LOGIN_ATTEMPTS = "5"
+LOGIN_LOCKOUT_DURATION_SECONDS = "900"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

@@ -3,7 +3,7 @@
    Keep in sync with package.json and CHANGELOG.md
    ============================================================ */
 
-export const VERSION = '4.3.0'
+export const VERSION = '4.3.1'
 
 /**
  * Isolate boot time, captured lazily on first use.
