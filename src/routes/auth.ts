@@ -46,6 +46,7 @@ import {
 } from '../lib/db'
 import { publishEvent } from '../lib/events'
 import { createDefaultKeyForUser, getDefaultKeyPlain } from '../lib/default-key'
+import { checkPasswordBreached, hibpEnabled } from '../lib/hibp'
 import { assertTokenFresh } from '../middleware/auth'
 import {
   accountDeleteSchema,
@@ -61,6 +62,27 @@ import {
 function sessionLabel(c: any): string {
   const ua = String(c.req.header('User-Agent') ?? '').slice(0, 120)
   return ua || 'unknown device'
+}
+
+/**
+ * v4.3.2: reject a password Pwned Passwords has already seen (k-anonymity
+ * range query — the password never leaves the worker). Returns the 400
+ * response to send, or null when the password is clean / the check is off
+ * / the HIBP API is unreachable (fails open: an outage must not block
+ * signups). Call sites fail fast — before any state change.
+ */
+async function rejectBreachedPassword(c: any, password: string) {
+  if (!hibpEnabled(c.env)) return null
+  const breach = await checkPasswordBreached(password)
+  if (!breach.breached) return null
+  return c.json(
+    {
+      error: `This password has appeared in a known data breach (seen ${breach.count.toLocaleString('en-US')} times). Please choose a different one.`,
+      code: 'password_breached',
+      breach_count: breach.count,
+    },
+    400
+  )
 }
 
 const auth = new Hono<{ Bindings: Bindings; Variables: Variables }>()
@@ -94,6 +116,10 @@ auth.post('/register', async (c) => {
   const parsed = await parseWith(await parseJson(c), registerSchema)
   if (!parsed.ok) return parsed.response
   const body = parsed.data
+
+  // v4.3.2: breached-password check, before any state change (fail fast)
+  const breached = await rejectBreachedPassword(c, body.password)
+  if (breached) return breached
 
   await ensureAuthTablesOnce(c.env.DB)
 
@@ -328,6 +354,10 @@ auth.post('/change-password', async (c) => {
   if (!parsed.ok) return parsed.response
   const body = parsed.data
 
+  // v4.3.2: breached-password check, before the current-password verification
+  const breached = await rejectBreachedPassword(c, body.new_password)
+  if (breached) return breached
+
   const user = await getUserById(c.env.DB, payload.sub)
   if (!user) {
     return c.json({ error: 'User not found' }, 401)
@@ -511,6 +541,11 @@ auth.post('/reset', async (c) => {
   const parsed = await parseWith(await parseJson(c), resetSchema)
   if (!parsed.ok) return parsed.response
   const { email, code, new_password } = parsed.data
+
+  // v4.3.2: breached-password check BEFORE the OTP is consumed, so a rejected
+  // reset leaves the code valid for the retry with a better password.
+  const breached = await rejectBreachedPassword(c, new_password)
+  if (breached) return breached
 
   await ensureAuthTablesOnce(c.env.DB)
 

@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.3.1 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+**v4.3.2 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile)
@@ -115,7 +115,7 @@ debugging timezone bugs.
 
 | Method | Endpoint | Auth | Body / notes |
 |---|---|---|---|
-| POST | `/register` | — | `{email, password}` → `{access_token, refresh_token, user, default_key}`; hourly per-IP limit (v4.3) |
+| POST | `/register` | — | `{email, password}` → `{access_token, refresh_token, user, default_key}`; hourly per-IP limit (v4.3); breached passwords rejected `400 password_breached` (v4.3.2) |
 | POST | `/login` | — | `{email, password}` → same shape; `default_key` returned here too. After `MAX_LOGIN_ATTEMPTS` failures the email locks for `LOGIN_LOCKOUT_DURATION_SECONDS` (default 5 / 900s); the error message carries the exact remaining time, e.g. `14m 59s`, and never restarts (`429 account_locked`, v4.3 — configurable since v4.3.1, see §15) |
 | POST | `/refresh` | — | `{refresh_token}` → new token pair. Rotating: replaying a consumed token signs out every session (`401 refresh_reuse_detected`, v4.3) |
 | POST | `/logout` | JWT | forgets this device's session |
@@ -591,6 +591,12 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
   grants via `POST /api/v1/admin/admins`, and a password change, logout-all,
   password reset or admin role change invalidates every access token
   instantly through the token version (`pv`) check
+- **Breached-password check** (v4.3.2) — new passwords on register,
+  change-password and reset are checked against Have I Been Pwned with the
+  k-anonymity range query: only the first 5 chars of the password's SHA-1 ever
+  leave the worker. Breached → `400 password_breached` with the occurrence
+  count; the HIBP API being unreachable fails OPEN (a vendor outage never
+  blocks signups). `HIBP_CHECK_ENABLED = "false"` disables it
 - **Login lockout** (v4.3, configurable since v4.3.1) — after
   `MAX_LOGIN_ATTEMPTS` (default 5) failed passwords an email locks for
   `LOGIN_LOCKOUT_DURATION_SECONDS` (default 900), checked before the password
@@ -633,9 +639,12 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
   minutes+seconds countdown that never restarts, auto-unlock resets the
   counter to a fresh set of attempts, live countdown badge on auth.html —
   138/138 live
-- **remaining hardening** — HIBP breached-password check, Turnstile on auth
-  endpoints; then v4.4: real OTP email delivery via Brevo (flip
-  `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
+- **v4.3.2** — ✅ HIBP breached-password check on register/change-password/
+  reset (k-anonymity query, fails open, `HIBP_CHECK_ENABLED=false` to
+  disable) — 149/149 live
+- **remaining hardening** — Turnstile on auth endpoints; then v4.4: real OTP
+  email delivery via Brevo (flip `DEV_OTP_ECHO` to false then),
+  `uas-default` LoRA training
   (Hugging Face AutoTrain → `wrangler ai finetune`)
 - **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
   realtime rooms, queues for all background work
@@ -680,8 +689,9 @@ login/reset flows are usable before email delivery lands in v4.4),
 `ENABLE_LOGIN_RATE_LIMIT` (`false` disables login lockout entirely),
 `MAX_LOGIN_ATTEMPTS` (default 5), `LOGIN_LOCKOUT_DURATION_SECONDS` (default
 900 — the lockout length; the error message shows the exact time left, e.g.
-`14m 59s`). All are plain `[vars]` in wrangler.toml — change and redeploy, no
-code edit.
+`14m 59s`), `HIBP_CHECK_ENABLED` (`false` disables the breached-password
+check; default on). All are plain `[vars]` in wrangler.toml — change and
+redeploy, no code edit.
 
 ## 16. Repo map
 
@@ -691,7 +701,7 @@ src/version.ts      VERSION + uptime helpers
 src/routes/         one file per module (auth, ai, apps, db, events, webhooks…)
 src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store…
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v4.mjs — 134/134; older suites kept as history) + results files
+tests/              live test suites (test-v4.mjs — 149/149; older suites kept as history) + results files
 examples/           node-usage.mjs + python-usage.py — real usage, end to end
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README

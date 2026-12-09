@@ -52,6 +52,39 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.3.2] — 2026-12-08 · HIBP breached-password check · 149/149 live
+
+Deploy `6e8735dc`. Also in this release: the owner password for
+`ecomadebisi8@gmail.com` was rotated to Temiloluwa's main password, and the
+~122 suite-generated test accounts were deleted from D1 (5 real accounts left:
+both owners + temi/temzy/W).
+
+**Server — breached-password check on every password-setting route:**
+`POST /register`, `POST /change-password` and `POST /reset` now check new
+passwords against Have I Been Pwned with the k-anonymity range query — only the
+first 5 characters of the password's SHA-1 hash ever leave the worker, so the
+password itself is never transmitted. `src/lib/hibp.ts`:
+
+- Breached password → `400 password_breached` with the occurrence count
+  (`breach_count`) and a message that names the count, e.g. "This password has
+  appeared in a known data breach (seen 3,861,493 times)."
+- **Fails open**: if the HIBP API is unreachable or slow (3.5s timeout), the
+  password is accepted — a security vendor's outage must never block signups.
+- Placed fail-fast, before any state change: register checks before the user
+  row exists (so a rejected register leaves no trace — login after a rejected
+  register is a 401), change-password checks before the current-password
+  verification (a wrong-current + breached-new still reports the breach first,
+  and a rejected change leaves the old password working), and reset checks
+  BEFORE the OTP code is consumed, so a rejected reset leaves the code valid
+  for the retry with a better password (tested).
+- Toggle with `HIBP_CHECK_ENABLED = "false"` (env, documented in §15).
+
+**Tests:** section 20 in `tests/test-v4.mjs` — breached register (400 +
+count + no account created), breached change-password (400 + old password
+still works), breached reset with the SAME code succeeding on the retry, and
+a clean unique password registering fine. **149/149 live.** SDK smoke 16/16
+against the same surface.
+
 ## [4.3.1] — 2026-12-08 · configurable lockout + exact seconds countdown · 138/138 live
 
 Two changes Temiloluwa requested before Brevo: the lockout must be fully

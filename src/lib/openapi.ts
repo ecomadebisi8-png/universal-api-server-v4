@@ -10,7 +10,7 @@ export const openApiSpec: Record<string, any> = {
   openapi: '3.1.0',
   info: {
     title: 'Universal API Server',
-    version: '4.3.1',
+    version: '4.3.2',
     description:
       'One backend for everything: accounts, JWT sessions, API keys, a D1 item store, ' +
       'cloud AI (chat/embeddings) with an OpenAI-compatible endpoint, persistent AI ' +

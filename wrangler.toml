@@ -35,6 +35,11 @@ FORGOT_LIMIT_HOURLY = "60"
 ENABLE_LOGIN_RATE_LIMIT = "true"
 MAX_LOGIN_ATTEMPTS = "5"
 LOGIN_LOCKOUT_DURATION_SECONDS = "900"
+# v4.3.2: check new passwords against Have I Been Pwned (k-anonymity range
+# query — only the first 5 chars of the password's SHA-1 leave the worker).
+# Fails open: if the HIBP API is unreachable the password is accepted.
+# Set "false" to disable entirely.
+HIBP_CHECK_ENABLED = "true"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

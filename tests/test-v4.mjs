@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.3.1', r.data?.version === '4.3.1', `got ${r.data?.version}`)
+  ok('version is 4.3.2', r.data?.version === '4.3.2', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.3.1', r.status === 200 && spec?.info?.version === '4.3.1', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.3.2', r.status === 200 && spec?.info?.version === '4.3.2', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -270,7 +270,8 @@ async function main() {
   /* -- 15. runtime admins: owner-only minting + readonly partial access -- */
   console.log('— admins (v4.1)')
   const ownerEmail = 'ecomadebisi8@gmail.com'
-  const ownerPassword = process.env.UAS_OWNER_PASSWORD || 'V4-test-pass-123'
+  // v4.3.2: the owner password changed from V4-test-pass-123 (env override wins)
+  const ownerPassword = process.env.UAS_OWNER_PASSWORD || '@Temiloluwa1'
   let r2 = await req('POST', '/api/v1/auth/login', { body: { email: ownerEmail, password: ownerPassword } })
   const ownerToken = r2.data?.access_token
   ok('owner login', r2.status === 200 && !!ownerToken, `got ${r2.status}`)
@@ -478,6 +479,54 @@ async function main() {
   ok('first OTP send works', r.status === 200, `got ${r.status}`)
   r = await req('POST', '/api/v1/auth/send-otp', { body: { email: otpEmail } })
   ok('immediate resend → 429 otp_resend_cooldown', r.status === 429 && r.data?.code === 'otp_resend_cooldown', `got ${r.status} ${r.data?.code ?? ''}`)
+
+  /* -- 20. v4.3.2 HIBP breached-password check -- */
+  console.log('— HIBP breached-password check (v4.3.2)')
+  // 'password123' is one of the most common passwords in every breach corpus —
+  // Pwned Passwords will positively report it.
+  const hibpEmail = `${RUN}hibp@example.com`
+  r = await req('POST', '/api/v1/auth/register', { body: { email: hibpEmail, password: 'password123', name: 'hibp' } })
+  ok('register rejects a breached password (400 password_breached)', r.status === 400 && r.data?.code === 'password_breached', `got ${r.status} ${r.data?.code ?? ''}`)
+  ok('breach response carries the occurrence count', typeof r.data?.breach_count === 'number' && r.data.breach_count > 100, `got ${r.data?.breach_count}`)
+  // the user should NOT exist after the rejection
+  r = await req('POST', '/api/v1/auth/login', { body: { email: hibpEmail, password: 'password123' } })
+  ok('the rejected-register account does not exist (401, not 200)', r.status === 401, `got ${r.status}`)
+
+  // change-password on a real account with a breached new password
+  const cpEmail = `${RUN}cp@example.com`
+  const CP_PASSWORD = 'CpPass-123'
+  let rReg = await req('POST', '/api/v1/auth/register', { body: { email: cpEmail, password: CP_PASSWORD, name: 'cp' } })
+  const cpToken = rReg.data?.access_token
+  ok('change-password user registered', rReg.status === 201 && !!cpToken, `got ${rReg.status}`)
+  r = await req('POST', '/api/v1/auth/change-password', { token: cpToken, body: { current_password: CP_PASSWORD, new_password: 'qwertyuiop123' } })
+  ok('change-password rejects a breached new password (400 password_breached)', r.status === 400 && r.data?.code === 'password_breached', `got ${r.status} ${r.data?.code ?? ''}`)
+  // the old password must still work (the change did not happen)
+  r = await req('POST', '/api/v1/auth/login', { body: { email: cpEmail, password: CP_PASSWORD } })
+  ok('old password still works after the rejected change (no state change)', r.status === 200, `got ${r.status}`)
+
+  // reset: the check runs BEFORE the OTP is consumed, so the same code still
+  // works on the retry with a clean password
+  const rstEmail = `${RUN}rst@example.com`
+  const RST_PASSWORD = 'RstPass-123'
+  await req('POST', '/api/v1/auth/register', { body: { email: rstEmail, password: RST_PASSWORD, name: 'rst' } })
+  r = await req('POST', '/api/v1/auth/forgot', { body: { email: rstEmail } })
+  const hibpResetCode = r.data?.otp_code
+  ok('forgot returns a reset code (dev echo)', r.status === 200 && !!hibpResetCode, `got ${r.status}`)
+  if (hibpResetCode) {
+    r = await req('POST', '/api/v1/auth/reset', { body: { email: rstEmail, code: hibpResetCode, new_password: 'password123' } })
+    ok('reset rejects a breached new password (400 password_breached)', r.status === 400 && r.data?.code === 'password_breached', `got ${r.status} ${r.data?.code ?? ''}`)
+    const RST_NEW = 'RstNewPass-456'
+    r = await req('POST', '/api/v1/auth/reset', { body: { email: rstEmail, code: hibpResetCode, new_password: RST_NEW } })
+    ok('the SAME code still works on the retry (check ran before the OTP was consumed)', r.status === 200, `got ${r.status}`)
+    r = await req('POST', '/api/v1/auth/login', { body: { email: rstEmail, password: RST_NEW } })
+    ok('login works with the new password after the retry', r.status === 200, `got ${r.status}`)
+  }
+  // a unique random password passes the check (fail-open guard: a HIBP outage
+  // must not block signups — this also proves the normal path still works)
+  const cleanEmail = `${RUN}clean@example.com`
+  const cleanPass = 'Zx' + Date.now().toString(36) + 'Qw9!kL'
+  r = await req('POST', '/api/v1/auth/register', { body: { email: cleanEmail, password: cleanPass, name: 'clean' } })
+  ok('register accepts a clean, unique password', r.status === 201, `got ${r.status}`)
 
   /* -- summary -- */
   console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)

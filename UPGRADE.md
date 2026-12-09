@@ -140,6 +140,15 @@ signature verify — plus a registry entry (npm/PyPI) per SDK.)
 23. **Feature flags** — per-user/per-key boolean flags from D1, checked in
   middleware. 🟡
 
+## v4.3.2 — Breached-password check — ✅ SHIPPED (2026-12-08)
+
+Register / change-password / reset now check new passwords against Have I Been
+Pwned with the k-anonymity range query (only the first 5 chars of the SHA-1
+leave the worker; the password never does). Breached → `400 password_breached`
+with `breach_count`. Fails open on a HIBP outage; `HIBP_CHECK_ENABLED=false`
+disables. Reset placement keeps the OTP code valid when the new password is
+rejected. 149/149 live. See CHANGELOG [4.3.2].
+
 ## v4.3.1 — Configurable lockout + exact countdown — ✅ SHIPPED (2026-12-08)
 
 Login lockout is now fully wrangler-var configurable

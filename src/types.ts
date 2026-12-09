@@ -51,6 +51,8 @@ export type Bindings = {
   ENABLE_LOGIN_RATE_LIMIT?: string
   MAX_LOGIN_ATTEMPTS?: string
   LOGIN_LOCKOUT_DURATION_SECONDS?: string
+  /** v4.3.2 breached-password check (HIBP k-anonymity); 'false' disables */
+  HIBP_CHECK_ENABLED?: string
 }
 
 export type Variables = {
