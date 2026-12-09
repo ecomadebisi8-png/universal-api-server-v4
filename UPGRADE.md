@@ -140,6 +140,18 @@ signature verify — plus a registry entry (npm/PyPI) per SDK.)
 23. **Feature flags** — per-user/per-key boolean flags from D1, checked in
   middleware. 🟡
 
+## v4.4 — Realtime rooms + OpenAI streaming — ✅ SHIPPED (2026-12-09)
+
+Realtime rooms on Durable Objects: rooms + members + message log in D1 (the
+truth), one `ChatRoom` DO per room for live WebSocket fanout on the Hibernation
+API (typing + presence too), REST and socket posts share one insert path,
+membership enforced in the Worker before the DO is touched (`x-uas-user` is a
+Worker→DO header), cursor pagination on history, `ROOMS_ENABLED=false` kill
+switch. Console: `test-ui/rooms.html` (create/join/leave, REST post, live chat).
+Plus `POST /v1/chat/completions` with `stream: true` now emits real OpenAI SSE
+chunks so the official SDK works against this server. 170/170 live; SDK smoke
+16/16. See CHANGELOG [4.4.0].
+
 ## v4.3.2 — Breached-password check — ✅ SHIPPED (2026-12-08)
 
 Register / change-password / reset now check new passwords against Have I Been

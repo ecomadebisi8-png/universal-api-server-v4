@@ -58,6 +58,7 @@ app.post('/chat/completions', async (c) => {
     messages?: ChatMessage[]
     max_tokens?: number
     temperature?: number
+    stream?: boolean
   }>(c)
 
   const messages = (Array.isArray(body?.messages) ? body.messages : []).filter(
@@ -76,6 +77,76 @@ app.post('/chat/completions', async (c) => {
   }
 
   const opts = { messages, model, max_tokens: body?.max_tokens, temperature: body?.temperature }
+
+  /* -- v4.4: OpenAI-style streaming (stream: true) --
+     Workers AI hands back its own SSE stream; we re-frame every token
+     into OpenAI chunk shape so any OpenAI SDK (or plain curl) reads it
+     natively. Usage can't be counted mid-flight, so we estimate from
+     the streamed characters (chars/4) when the stream closes — the
+     non-streaming path stays the exact-count one. */
+  if (body?.stream === true) {
+    try {
+      const aiStream = await runChat(c.env.AI, { ...opts, stream: true })
+      const id = `uas-${Date.now().toString(36)}`
+      const created = Math.floor(Date.now() / 1000)
+      const encoder = new TextEncoder()
+      const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+        encoder.encode(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+
+      let chars = 0
+      const out = new ReadableStream({
+        async start(controller) {
+          try {
+            controller.enqueue(chunk({ role: 'assistant' }, null))
+            const reader = (aiStream as ReadableStream).getReader()
+            const decoder = new TextDecoder()
+            let buf = ''
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              buf += decoder.decode(value, { stream: true })
+              const lines = buf.split('\n')
+              buf = lines.pop() ?? ''
+              for (const line of lines) {
+                const trimmed = line.trim()
+                if (!trimmed.startsWith('data:')) continue
+                const payload = trimmed.slice(5).trim()
+                if (!payload || payload === '[DONE]') continue
+                try {
+                  const piece = JSON.parse(payload) as { response?: string }
+                  const text = piece.response ?? ''
+                  if (!text) continue
+                  chars += text.length
+                  controller.enqueue(chunk({ content: text }, null))
+                } catch {
+                  // partial JSON between chunks: ignore, the next line completes it
+                }
+              }
+            }
+            controller.enqueue(chunk({}, 'stop'))
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+            controller.close()
+          } catch (e) {
+            controller.error(e)
+          } finally {
+            const est = Math.ceil(chars / 4)
+            await recordUsage(c.env.DB, who.keyId, who.userId, { prompt_tokens: 0, completion_tokens: est })
+            await publishEvent(c.env.DB, who.userId, 'ai.request', { model, kind: 'openai_compat_stream', usage: { total_tokens: est } })
+          }
+        },
+      })
+
+      c.header('Content-Type', 'text/event-stream')
+      c.header('Cache-Control', 'no-store')
+      c.header('Connection', 'keep-alive')
+      return c.body(out)
+    } catch (e) {
+      return c.json(
+        { error: { message: e instanceof Error ? e.message : String(e), type: 'upstream_error' } },
+        502
+      )
+    }
+  }
 
   try {
     const result = await runChat(c.env.AI, { ...opts, stream: false })

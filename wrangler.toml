@@ -40,6 +40,8 @@ LOGIN_LOCKOUT_DURATION_SECONDS = "900"
 # Fails open: if the HIBP API is unreachable the password is accepted.
 # Set "false" to disable entirely.
 HIBP_CHECK_ENABLED = "true"
+# v4.4 realtime rooms module; set "false" to disable (503s)
+ROOMS_ENABLED = "true"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 
@@ -54,6 +56,17 @@ binding = "AI"
 binding = "DB"
 database_name = "universal-api-db-v4"
 database_id = "7091410f-8518-4d6a-95c3-ce8dff2cd869"
+
+# v4.4: realtime rooms — one Durable Object per room (live socket fanout,
+# typing, presence). D1 stays the source of truth; the DO owns the live side.
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "ChatRoom"
+
+# DO class migration (required to bind a new Durable Object class)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatRoom"]
 
 # Every minute: v3.7 webhook outbox (scan events → deliver, retry, dead-letter).
 # Daily at 04:00: prune old api_logs (30d) and stale rate-limit rows.

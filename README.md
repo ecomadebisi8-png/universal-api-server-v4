@@ -4,10 +4,10 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.3.2 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI**
+**v4.4.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
-Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile)
+Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile, rooms)
 Maintained for Temiloluwa — this file is the single source of truth for the server.
 Updated with every release. Newest details always in [CHANGELOG.md](./CHANGELOG.md).
 
@@ -190,6 +190,9 @@ Conversation + memory endpoints (v3.6) summarised:
 
 ```bash
 POST /v1/chat/completions     # { "model": "llama-3.1-8b-instruct", "messages": [...], "stream": true }
+                            # v4.4: stream:true returns real OpenAI SSE chunks
+                            # (chat.completion.chunk + delta ... data: [DONE]),
+                            # so the official OpenAI SDK works pointed here.
 GET  /v1/models
 ```
 
@@ -233,6 +236,41 @@ your app. For a web client:
 ```js
 const es = new EventSource('https://…/api/v1/my-app/events')
 es.onmessage = (e) => console.log(JSON.parse(e.data))
+```
+
+### Realtime rooms — `/api/v1/rooms` (v4.4 — messaging layer)
+
+Named rooms with live WebSockets: **D1 is the source of truth, one Durable
+Object per room owns the live side** (socket fanout, typing, presence). An
+idle room costs nothing — hibernation keeps the sockets without an awake
+isolate.
+
+| Method | Endpoint | Auth | Body / notes |
+|---|---|---|---|
+| POST | `/api/v1/rooms` | JWT or API key | `{name}` → `{id, name, ws_url}`; the creator is owner + first member |
+| GET | `/api/v1/rooms/mine` | JWT or API key | the rooms I own or belong to |
+| GET | `/api/v1/rooms/:id` | member | info: room row + member count + live `online` count from the DO |
+| POST | `/api/v1/rooms/:id/join` | JWT or API key | become a member (anyone may join an existing room) |
+| POST | `/api/v1/rooms/:id/leave` | member | leave; access is revoked immediately (`403 room_not_member` after) |
+| POST | `/api/v1/rooms/:id/messages` | member | `{content}` (4 KB max) → persisted row + live fan-out to every socket |
+| GET | `/api/v1/rooms/:id/messages` | member | history newest-first, cursor pagination `?before_id=N&limit=50` |
+| WS | `/api/v1/rooms/:id/ws` | `?token=<jwt>` | the live socket — browsers can't set headers on an upgrade |
+
+Socket protocol (documented at `GET /api/v1/rooms`): send
+`{"type":"message","content":"hi"}` or `{"type":"typing"}`; receive
+`{"type":"message",id,room_id,user_id,content,created_at}`,
+`{"type":"typing","user_id"}` or `{"type":"presence","online"}`.
+
+Membership is checked in the Worker **before** the DO is touched, and the
+verified identity rides to the DO in `x-uas-user` (a Worker→DO call — a
+client can't forge it). REST posts and socket posts share one insert path,
+so a message can never be written twice. Kill switch: `ROOMS_ENABLED=false`.
+
+```js
+// Node: join a room and listen live (messages persist to D1 either way)
+const ws = new WebSocket(`wss://<host>/api/v1/rooms/${roomId}/ws?token=${jwt}`)
+ws.onopen = () => ws.send(JSON.stringify({ type: 'message', content: 'hello room' }))
+ws.onmessage = (e) => console.log(JSON.parse(e.data))
 ```
 
 ### Webhooks — `/api/v1/webhooks` (v3.7 — current)
@@ -442,6 +480,7 @@ one page per module, all talking to the live worker:
 | `admin.html` | stats, users (suspend/ban/reactivate/force-logout/delete), roles, logs, the admin grants card (owner-only minting), audit trail, data export |
 | `ai.html` | AI playground — model dropdown (live catalog + curated), streaming chat, conversations that resume across devices/reloads, memory manager, OpenAI-compat copy, compact key-swap box in the session card |
 | `events.html` | live SSE stream + cursor sync playground |
+| `rooms.html` | realtime rooms console — create/join/leave, REST post, live socket chat with typing + presence (v4.4) |
 | `webhooks.html` | register webhooks (secret reveal), event catalog, per-webhook outbox with status/attempts/error, signed test, pause/resume/delete, copy-paste Node verifier, **built-in test inbox** (one-click "Create webhook → inbox" → verified landings with signatures) |
 
 **Traffic light for tokens:** every page has a token bar. If a call returns
@@ -549,6 +588,7 @@ A comment is kept in `src/index.ts`.
 - `items` — your data rows (any JSON), tagged by app when written with an app key
 - `events` — append-only event log with a monotonic `seq` (the sync cursor)
 - `webhooks` — subscriptions (url, events JSON, secret hash, active)
+- `rooms` / `room_members` / `room_messages` — realtime rooms (v4.4): rooms, their members, and the message log (cursor = `room_messages.id`)
 - `webhook_deliveries` — the outbox (event snapshot, status, attempts, http code, error, next_retry_at)
 - `ai_conversations` / `ai_messages` / `ai_memory` — chat threads and remembered facts (v3.6)
 - `login_attempts` — per-email failure counter + lock deadline (v4.3)
@@ -642,9 +682,13 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
 - **v4.3.2** — ✅ HIBP breached-password check on register/change-password/
   reset (k-anonymity query, fails open, `HIBP_CHECK_ENABLED=false` to
   disable) — 149/149 live
-- **remaining hardening** — Turnstile on auth endpoints; then v4.4: real OTP
-  email delivery via Brevo (flip `DEV_OTP_ECHO` to false then),
-  `uas-default` LoRA training
+- **v4.4** — ✅ realtime rooms on Durable Objects (live socket fanout with
+  hibernation, typing, presence, REST + WS, one insert path for both
+  protocols) + real OpenAI streaming on `/v1/chat/completions` — 170/170 live
+- **v4.5 (next)** — the professional-API pack: `Idempotency-Key` replay
+  protection, `X-RateLimit-*` headers on 429s, then Turnstile on auth
+  endpoints; after that: real OTP email delivery via Brevo (flip
+  `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
   (Hugging Face AutoTrain → `wrangler ai finetune`)
 - **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
   realtime rooms, queues for all background work
@@ -699,9 +743,10 @@ redeploy, no code edit.
 src/index.ts        app assembly, middleware, cron wiring, mount order
 src/version.ts      VERSION + uptime helpers
 src/routes/         one file per module (auth, ai, apps, db, events, webhooks…)
-src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store…
+src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store, rooms, hibp…
+src/durable-objects/ ChatRoom — one Durable Object per room (live sockets, typing, presence)
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v4.mjs — 149/149; older suites kept as history) + results files
+tests/              live test suites (test-v4.mjs — 170/170; older suites kept as history) + results files
 examples/           node-usage.mjs + python-usage.py — real usage, end to end
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README

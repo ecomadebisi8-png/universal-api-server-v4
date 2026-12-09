@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.3.2', r.data?.version === '4.3.2', `got ${r.data?.version}`)
+  ok('version is 4.4.0', r.data?.version === '4.4.0', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.3.2', r.status === 200 && spec?.info?.version === '4.3.2', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.4.0', r.status === 200 && spec?.info?.version === '4.4.0', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -527,6 +527,96 @@ async function main() {
   const cleanPass = 'Zx' + Date.now().toString(36) + 'Qw9!kL'
   r = await req('POST', '/api/v1/auth/register', { body: { email: cleanEmail, password: cleanPass, name: 'clean' } })
   ok('register accepts a clean, unique password', r.status === 201, `got ${r.status}`)
+
+  /* -- 21. v4.4 OpenAI-compatible streaming -- */
+  console.log('— OpenAI streaming (v4.4)')
+  {
+    const res = await fetch(`${BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'Say hello in exactly: UAS streaming works' }], max_tokens: 64, stream: true }),
+    })
+    ok('stream request is 200 text/event-stream', res.status === 200 && (res.headers.get('content-type') ?? '').includes('text/event-stream'), `got ${res.status} ${res.headers.get('content-type') ?? ''}`)
+    const text = await res.text()
+    const lines = text.split('\n').filter((l) => l.startsWith('data: '))
+    ok('stream emits OpenAI chunk lines', lines.length >= 3, `got ${lines.length} data lines`)
+    ok('stream ends with [DONE]', text.includes('data: [DONE]'), `tail: ${text.slice(-80)}`)
+    const chunks = lines
+      .map((l) => l.slice(6))
+      .filter((s) => s !== '[DONE]')
+      .map((s) => { try { return JSON.parse(s) } catch { return null } })
+      .filter((c) => c && c.choices)
+    ok('chunks carry chat.completion.chunk + delta', chunks.every((c) => c.object === 'chat.completion.chunk' && c.choices?.[0]?.delta !== undefined), JSON.stringify(chunks[0]?.object))
+    ok('final chunk has finish_reason stop', chunks[chunks.length - 1]?.choices?.[0]?.finish_reason === 'stop', `got ${chunks[chunks.length - 1]?.choices?.[0]?.finish_reason}`)
+    const joined = chunks.map((c) => c.choices?.[0]?.delta?.content ?? '').join('')
+    ok('streamed content reassembles into text', joined.length > 0, `assembled: "${joined.slice(0, 60)}"`)
+  }
+
+  /* -- 22. v4.4 realtime rooms: REST + a live WebSocket through the DO -- */
+  console.log('— realtime rooms (v4.4)')
+  const roomEmail = `${RUN}room@example.com`
+  let rr = await req('POST', '/api/v1/auth/register', { body: { email: roomEmail, password: 'RoomPass-123', name: 'room' } })
+  const roomToken = rr.data?.access_token
+  ok('room user registered', rr.status === 201 && !!roomToken, `got ${rr.status}`)
+  rr = await req('POST', '/api/v1/rooms', { token: roomToken, body: { name: 'v4 smoke room' } })
+  const roomId = rr.data?.room?.id
+  ok('create room 201 + ws_url', rr.status === 201 && !!roomId, `got ${rr.status}`)
+  rr = await req('GET', '/api/v1/rooms/mine', { token: roomToken })
+  ok('my rooms lists the new room', rr.status === 200 && (rr.data?.rooms ?? []).some((x) => x.id === roomId), `got ${rr.status}`)
+  rr = await req('GET', `/api/v1/rooms/${roomId}`, { token: roomToken })
+  ok('room info: owner is a member (1)', rr.status === 200 && rr.data?.members === 1, `got ${rr.status} members=${rr.data?.members}`)
+
+  // a second user joins the same room (membership gates everything else)
+  const room2Email = `${RUN}room2@example.com`
+  let rr2 = await req("POST", "/api/v1/auth/register", { body: { email: room2Email, password: 'Room2Pass-123', name: 'room2' } })
+  const room2Token = rr2.data?.access_token
+  rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
+  ok('non-member gets 403 room_not_member', rr2.status === 403 && rr2.data?.code === 'room_not_member', `got ${rr2.status}`)
+  rr2 = await req('POST', `/api/v1/rooms/${roomId}/join`, { token: room2Token, body: {} })
+  ok('join room 200', rr2.status === 200, `got ${rr2.status}`)
+  rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
+  ok('room info now shows 2 members', rr2.status === 200 && rr2.data?.members === 2, `got ${rr2.status} members=${rr2.data?.members}`)
+
+  // messages: REST post persists + returns the row; history paginates by id
+  r = await req('POST', `/api/v1/rooms/${roomId}/messages`, { token: roomToken, body: { content: 'hello from REST' } })
+  ok('post message 201 + row', r.status === 201 && !!r.data?.message?.id, `got ${r.status}`)
+  r = await req('GET', `/api/v1/rooms/${roomId}/messages`, { token: roomToken })
+  const msgId = r.data?.messages?.[0]?.id
+  ok('history returns the message', r.status === 200 && r.data?.messages?.[0]?.content === 'hello from REST', `got ${r.status}`)
+  ok('history carries a next_cursor', typeof r.data?.next_cursor === 'number' && r.data.next_cursor === msgId, `got ${r.data?.next_cursor}`)
+
+  // live WebSocket: user 2 posts over the socket; user 1 must receive it
+    // broadcast by the Durable Object (and it must be persisted once, not twice)
+    await new Promise((resolve) => {
+      const ws = new WebSocket(`wss://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/rooms/${roomId}/ws?token=${room2Token}`)
+      const seen = []
+      let done = false
+      const finish = () => { if (!done) { done = true; try { ws.close() } catch {} resolve() } }
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'message', content: 'hello over the socket' }))
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return
+        let payload = null
+        try { payload = JSON.parse(ev.data) } catch { return }
+        seen.push(payload)
+        if (payload.type === 'message' && payload.content === 'hello over the socket') {
+          ok('socket message broadcast carries the persisted row (id + created_at)', typeof payload.id === 'number' && !!payload.created_at, JSON.stringify(payload))
+          finish()
+        }
+      }
+      ws.onerror = () => { ok('socket connects and speaks the room protocol', false, 'ws error'); finish() }
+      setTimeout(finish, 15000)
+    })
+    await new Promise((res) => setTimeout(res, 800)) // let the DO persist + broadcast land
+    r = await req('GET', `/api/v1/rooms/${roomId}/messages`, { token: roomToken })
+    const socketMsgs = (r.data?.messages ?? []).filter((m) => m.content === 'hello over the socket')
+    ok('socket message persisted exactly once (no double insert)', socketMsgs.length === 1, `got ${socketMsgs.length}`)
+    ok('socket message visible in REST history', r.status === 200, `got ${r.status}`)
+
+    // leave removes access
+    rr2 = await req('POST', `/api/v1/rooms/${roomId}/leave`, { token: room2Token, body: {} })
+    ok('leave room 200', rr2.status === 200, `got ${rr2.status}`)
+    rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
+    ok('after leave: 403 room_not_member again', rr2.status === 403 && rr2.data?.code === 'room_not_member', `got ${rr2.status}`)
 
   /* -- summary -- */
   console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)

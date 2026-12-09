@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rooms — Universal API Server</title>
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="rooms.html">
+<div class="shell">
+
+  <section class="hero">
+    <h1>Realtime <span class="grad">rooms</span></h1>
+    <p>Durable Object powered chat rooms: create a room, join it, then talk over a live WebSocket — messages persist to D1 either way, typing and presence stream free. The REST endpoints work without any socket at all.</p>
+    <div class="hero-actions">
+      <a class="btn primary" href="index.html">Home</a>
+      <a class="btn ghost" href="events.html">Events bus</a>
+      <a class="btn ghost" href="sandbox.html">Sandbox</a>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="card-title">🏠 Rooms</div>
+      <div class="card-desc">Create a room, load your rooms, read info (member count + live online count from the room's Durable Object), join or leave.</div>
+      <div class="row"><input class="input" id="rm-name" placeholder="room name" style="flex:2;min-width:200px"><button class="btn primary" style="flex:none" onclick="createRoomUi()">Create</button><button class="btn ghost" style="flex:none" onclick="loadMyRooms()">My rooms</button></div>
+      <div class="row"><input class="input" id="rm-room-id" placeholder="or paste a room id to open it" style="flex:3;min-width:240px"><button class="btn" style="flex:none" onclick="openRoomUi()">Open</button></div>
+      <div class="record-grid" id="rooms-grid" style="margin-top:12px"><div class="console-empty">// your rooms appear here</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">💬 Chat</div>
+      <div class="card-desc">REST post (persists + fans out) or the live socket. The socket also shows typing indicators and presence — open this page in a second browser/tab to watch messages fly in real time.</div>
+      <div class="row"><input class="input" id="rm-who" placeholder="join as email (optional — uses your login)" style="flex:2;min-width:200px"><button class="btn" style="flex:none" onclick="joinRoomUi()">Join</button><button class="btn ghost" style="flex:none" onclick="leaveRoomUi()">Leave</button></div>
+      <div class="record-grid" id="room-info" style="margin-top:12px"><div class="console-empty">// room info: name, members, online</div></div>
+      <div class="row" style="margin-top:10px"><input class="input" id="rm-content" placeholder="say something…" style="flex:3;min-width:240px" onkeydown="if(event.key==='Enter')postMessageUi()"><button class="btn primary" style="flex:none" onclick="postMessageUi()">Send (REST)</button><button class="btn" style="flex:none" onclick="sendTyping()">Typing</button></div>
+      <div class="row" style="margin-top:10px"><button class="btn ghost" style="flex:none" onclick="loadHistory()">Load history</button><button class="btn ghost" style="flex:none" id="rm-socket-btn" onclick="toggleSocket()">Connect live socket</button></div>
+      <div class="console" id="rm-console" style="margin-top:12px"><div class="console-empty">// messages appear here</div></div>
+    </div>
+  </div>
+
+</div>
+<script src="assets/app.js"></script>
+<script>
+let currentRoom = null      // room id
+let ws = null               // live socket
+let cursorId = 0            // history pagination cursor
+
+function g(id) { return document.getElementById(id).value.trim() }
+/** Local copy of the shared timestamp formatter (fmtK lives per-page). */
+function fmtK(ts) { return ts ? new Date(ts).toLocaleString() : '—' }
+/** Collect clicks on rendered room cards (renderCards has no onClick). */
+function wireRoomCards(rooms) {
+  document.querySelectorAll('#rooms-grid .record').forEach((card, i) => {
+    card.style.cursor = 'pointer'
+    card.title = 'open this room'
+    card.addEventListener('click', () => {
+      currentRoom = rooms[i].id
+      document.getElementById('rm-room-id').value = currentRoom
+      refreshRoomInfo()
+      loadHistory()
+    })
+  })
+}
+
+function logLine(kind, text) {
+  const el = document.getElementById('rm-console')
+  if (el.querySelector('.console-empty')) el.replaceChildren()
+  const row = document.createElement('div')
+  row.className = 'record-row'
+  const t = document.createElement('span')
+  t.className = kind === 'me' ? 'record-title' : 'record-meta'
+  t.textContent = text
+  row.appendChild(t)
+  el.appendChild(row)
+  el.scrollTop = el.scrollHeight
+}
+
+/* -- rooms -- */
+async function createRoomUi() {
+  const name = g('rm-name')
+  if (!name) return toast('err', 'Name required', 'Give the room a name')
+  const r = await api('POST', '/api/v1/rooms', { name })
+  consoleLog('console', 'POST', '/api/v1/rooms', r)
+  if (r.status === 201) {
+    currentRoom = r.data.room.id
+    document.getElementById('rm-room-id').value = currentRoom
+    toast('ok', 'Room created', currentRoom)
+    await refreshRoomInfo()
+    loadMyRooms()
+  } else {
+    toast('err', 'Create failed (' + r.status + ')', String(r.data?.error ?? ''))
+  }
+}
+
+async function loadMyRooms() {
+  const r = await api('GET', '/api/v1/rooms/mine')
+  consoleLog('console', 'GET', '/api/v1/rooms/mine', r)
+  const rooms = r.data?.rooms ?? []
+  renderCards('rooms-grid', rooms.map((x) => ({
+    id: x.id, name: x.name, created: fmtK(x.created_at),
+  })), [
+    { label: 'name', get: (x) => x.name },
+    { label: 'created', get: (x) => x.created },
+    { label: 'id', get: (x) => x.id, mono: true, copy: true },
+  ])
+  wireRoomCards(rooms) // cards were rendered: make them open the room on click
+}
+
+async function openRoomUi() {
+  currentRoom = g('rm-room-id')
+  if (!currentRoom) return toast('err', 'No room', 'Paste a room id first')
+  await refreshRoomInfo()
+  await loadHistory()
+}
+
+async function refreshRoomInfo() {
+  if (!currentRoom) return
+  const r = await api('GET', `/api/v1/rooms/${currentRoom}`)
+  consoleLog('console', 'GET', `/api/v1/rooms/${currentRoom}`, r)
+  if (r.status !== 200) { toast('err', `Room ${r.status}`, String(r.data?.code ?? r.data?.error ?? '')); return }
+  const info = r.data
+  renderCards('room-info', [{
+    name: info.room.name, id: info.room.id, members: String(info.members ?? 0), online: String(info.online ?? 0),
+  }], [
+    { label: 'name', get: (x) => x.name },
+    { label: 'id', get: (x) => x.id.slice(0, 8) + '…' },
+    { label: 'members', get: (x) => x.members },
+    { label: 'online now', get: (x) => x.online, color: () => 'var(--green)' },
+  ])
+}
+
+async function joinRoomUi() {
+  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
+  const r = await api('POST', `/api/v1/rooms/${currentRoom}/join`, {})
+  consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/join`, r)
+  toast(r.status === 200 ? 'ok' : 'err', r.status === 200 ? 'Joined' : `Join failed (${r.status})`, String(r.data?.code ?? ''))
+  await refreshRoomInfo()
+}
+
+async function leaveRoomUi() {
+  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
+  const r = await api('POST', `/api/v1/rooms/${currentRoom}/leave`, {})
+  consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/leave`, r)
+  toast(r.status === 200 ? 'ok' : 'err', r.status === 200 ? 'Left the room' : `Leave failed (${r.status})`, String(r.data?.code ?? ''))
+  await refreshRoomInfo()
+}
+
+/* -- messages -- */
+async function postMessageUi() {
+  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
+  const content = g('rm-content')
+  if (!content) return
+  const r = await api('POST', `/api/v1/rooms/${currentRoom}/messages`, { content })
+  consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/messages`, r)
+  if (r.status === 201) {
+    logLine('me', `you (REST): ${content}`)
+    document.getElementById('rm-content').value = ''
+    cursorId = Math.max(cursorId, r.data.message.id)
+  } else {
+    toast('err', `Send failed (${r.status})`, String(r.data?.code ?? r.data?.error ?? ''))
+  }
+}
+
+async function loadHistory() {
+  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
+  const before = cursorId > 0 ? `?before_id=${cursorId}&limit=50` : '?limit=50'
+  const r = await api('GET', `/api/v1/rooms/${currentRoom}/messages${before}`)
+  consoleLog('console', 'GET', `/api/v1/rooms/${currentRoom}/messages`, r)
+  const msgs = r.data?.messages ?? []
+  if (cursorId === 0) document.getElementById('rm-console').replaceChildren()
+  // newest-first from the API: render oldest-first for reading order
+  for (const m of [...msgs].reverse()) logLine('them', `${m.user_id.slice(0, 8)}…: ${m.content}`)
+  cursorId = r.data?.next_cursor ?? cursorId
+}
+
+/* -- live socket -- */
+function toggleSocket() {
+  if (ws) { ws.close(); return }
+  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
+  // The socket authenticates with ?token=<jwt> (browsers can't set headers on an upgrade)
+  const token = Store.token || Store.apiKey
+  if (!token) return toast('err', 'Not signed in', 'Log in on auth.html first (the socket needs a JWT)')
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/rooms/${currentRoom}/ws?token=${encodeURIComponent(token)}`
+  ws = new WebSocket(url)
+  ws.onopen = () => {
+    document.getElementById('rm-socket-btn').textContent = 'Disconnect live socket'
+    logLine('sys', 'socket connected — live messages, typing and presence stream in')
+  }
+  ws.onmessage = (ev) => {
+    let payload = null
+    try { payload = JSON.parse(ev.data) } catch { return }
+    if (payload.type === 'message') logLine('them', `${String(payload.user_id ?? '').slice(0, 8)}…: ${payload.content}`)
+    else if (payload.type === 'typing') logLine('sys', `${String(payload.user_id ?? '').slice(0, 8)}… is typing`)
+    else if (payload.type === 'presence') logLine('sys', `presence: ${payload.online} online`)
+  }
+  ws.onclose = () => {
+    ws = null
+    document.getElementById('rm-socket-btn').textContent = 'Connect live socket'
+    logLine('sys', 'socket closed')
+  }
+  ws.onerror = () => { logLine('sys', 'socket error — check that you are a member and signed in') }
+}
+
+function sendTyping() {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'typing' }))
+  else toast('err', 'Socket not connected', 'Connect the live socket first')
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (Store.token || Store.apiKey) loadMyRooms()
+})
+</script>
+</body>
+</html>

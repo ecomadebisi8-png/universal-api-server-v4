@@ -52,6 +52,57 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.4.0] — 2026-12-09 · realtime rooms (Durable Objects) + OpenAI streaming · 170/170 live
+
+Deploy `a96f763d`. The two scale plays you picked: the messaging direction
+and a true OpenAI drop-in.
+
+**Realtime rooms (v4.4) — "one push, everyone sees it":**
+New module at `POST|GET /api/v1/rooms`, room-scoped at
+`/api/v1/rooms/:id` (`GET` info, `POST /join|/leave`, `POST|GET /messages`,
+`WS /ws`). Architecture: **D1 stays the source of truth, a Durable Object per
+room owns the live side** — one `ChatRoom` DO instance per room id.
+
+- `src/durable-objects/ChatRoom.ts`: WebSocket fanout on the **Hibernation
+  API** (sockets survive isolate restarts; an idle room costs nothing),
+  typing indicators (ephemeral, never stored), presence (online count derived
+  from the live socket list).
+- Messages: socket posts and REST posts go through **one** insert path
+  (`insertRoomMessage()` in `src/lib/rooms.ts`), so a message can never be
+  double-written — proved live ("persisted exactly once" in the suite).
+- History is cursor paginated by message id (`?before_id=&limit=`), so a
+  client scrolls back without offset scans.
+- Auth + membership are enforced **in the Worker before the DO is ever
+  touched** (`403 room_not_member`), and the verified identity travels to the
+  DO in `x-uas-user` (a Worker→DO call, not a client header — clients can't
+  forge it). The WS endpoint takes `?token=<jwt>` because browsers can't set
+  headers on an upgrade; JWTs in the query are freshness-checked against `pv`.
+- Kill switch `ROOMS_ENABLED=false`; the API-key auth path works too, so
+  service accounts can post to rooms.
+- The REST message route forwards to the DO (persist + fan-out) and falls
+  back to a direct insert if the DO is unreachable — a write is never lost.
+- Durable Object binding `ROOMS` + migration `new_sqlite_classes` in
+  wrangler.toml.
+
+**Live WebSocket protocol** (documented at `GET /api/v1/rooms`):
+send `{"type":"message","content":"hi"}` or `{"type":"typing"}`;
+receive `{"type":"message",id,room_id,user_id,content,created_at}`,
+`{"type":"typing","user_id"}` or `{"type":"presence","online"}`.
+
+**OpenAI streaming (v4.4):** `POST /v1/chat/completions` with
+`stream: true` now re-frames Workers AI's token stream into the OpenAI chunk
+format (`chat.completion.chunk` + delta + `finish_reason: stop`, ending in
+`data: [DONE]`). Any OpenAI SDK pointing `base_url` at this worker now gets
+real streaming. Usage is estimated from streamed characters (chars/4) since
+the upstream stream doesn't report counts; the non-streaming path stays the
+exact-count one.
+
+**Tests:** sections 21 (streaming: 200 + SSE content-type, chunk shape,
+`[DONE]`, reassembly) and 22 (rooms: create/mine/info, non-member 403, join,
+REST message + history + cursor, a **live WebSocket** from a second user
+through the DO, persisted-exactly-once, leave → 403 again). **170/170 live.**
+SDK smoke 16/16 against the same surface.
+
 ## [4.3.2] — 2026-12-08 · HIBP breached-password check · 149/149 live
 
 Deploy `6e8735dc`. Also in this release: the owner password for

@@ -37,6 +37,9 @@ import openaiCompat from './routes/openai-compat'
 import apiKeysDefault from './routes/api-keys-default'
 import apps from './routes/apps'
 import webhooks from './routes/webhooks'
+import rooms from './routes/rooms'
+// v4.4: the live side of a room (one Durable Object per room id)
+export { ChatRoom } from './durable-objects/ChatRoom'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -165,6 +168,9 @@ app.route('/api/v1/auth/api-keys', apiKeysDefault)
 app.route('/api/v1/apps', apps)
 // v3.7: webhook subscriptions (JWT-only, no catch-all auth)
 app.route('/api/v1/webhooks', webhooks)
+// v4.4: realtime rooms (REST + a WS proxy to a Durable Object per room) —
+// mounted BEFORE the events catch-all, same rule as ai/webhooks.
+app.route('/api/v1/rooms', rooms)
 // v3.8: OpenAPI (src/lib/openapi.ts) — specific prefixes BEFORE the events
 // catch-all, same rule as ai/webhooks.
 app.route('/api/v1', events)

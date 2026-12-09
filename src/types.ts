@@ -38,6 +38,8 @@ export type Bindings = {
   B2_REGION?: string
   /** v3.4 Workers AI binding */
   AI?: Ai
+  /** v4.4: one Durable Object per realtime room */
+  ROOMS?: DurableObjectNamespace
   /** v3.6 kill switch for persistent conversations + user memory ('false' disables) */
   AI_MEMORY_ENABLED?: string
   /** v3.7 kill switch for webhook subscriptions ('false' disables) */
@@ -53,6 +55,8 @@ export type Bindings = {
   LOGIN_LOCKOUT_DURATION_SECONDS?: string
   /** v4.3.2 breached-password check (HIBP k-anonymity); 'false' disables */
   HIBP_CHECK_ENABLED?: string
+  /** v4.4 realtime rooms module; 'false' disables */
+  ROOMS_ENABLED?: string
 }
 
 export type Variables = {

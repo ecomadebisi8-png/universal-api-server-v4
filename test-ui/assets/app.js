@@ -365,6 +365,7 @@ function renderChrome(active) {
     ['sandbox.html', 'Sandbox'],
     ['database.html', 'Database'],
     ['events.html', 'Events'],
+    ['rooms.html', 'Rooms'],
     ['profile.html', 'Profile'],
     ['admin.html', 'Admin'],
   ]

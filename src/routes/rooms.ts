@@ -1,0 +1,278 @@
+/* ============================================================
+   Realtime rooms (v4.4) — routes + live socket proxy
+   ─────────────────────────────────────────────────────────────
+   REST surface (JWT or API key, like the events module):
+
+   POST   /api/v1/rooms                     create a room
+   GET    /api/v1/rooms                     list my rooms
+   GET    /api/v1/rooms/:id                 info + members + online count
+   POST   /api/v1/rooms/:id/join            become a member
+   POST   /api/v1/rooms/:id/leave           leave the room
+   POST   /api/v1/rooms/:id/messages        post a message (also fan-out to live sockets)
+   GET    /api/v1/rooms/:id/messages        history (cursor: id DESC, ?before_id=&limit=)
+   WS     /api/v1/rooms/:id/ws?token=<jwt>  live socket (typing + presence + messages)
+
+   Auth: JWT in the Authorization header, OR ?token=/X-API-Key.
+   (WebSocket upgrades can't set headers from a browser, so the
+   WS route accepts both a header and a query param.)
+   The DO itself is only reachable through this route: membership
+   is checked in D1 here FIRST, and the verified identity travels
+   to the DO in x-uas-user — a Worker→DO call, not a client header.
+   ============================================================ */
+
+import { Hono } from 'hono'
+import type { Bindings, Variables } from '../types'
+import { verifyJWT } from '../lib/jwt'
+import { hashApiKey } from '../lib/random'
+import { getApiKeyByHash, getTokenVersion } from '../lib/db'
+import { keyAllowsMethod } from '../middleware/auth'
+import { parseJson } from '../lib/request'
+import {
+  countRoomMembers,
+  createRoom,
+  ensureRoomsTables,
+  getRoom,
+  insertRoomMessage,
+  isRoomMember,
+  joinRoom,
+  latestRoomMessages,
+  leaveRoom,
+  listRoomsForUser,
+  listRoomMessages,
+  type RoomMessageRow,
+} from '../lib/rooms'
+
+const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
+
+interface Caller {
+  userId: string
+  email: string
+}
+
+/** Resolve the caller for REST (JWT header or X-API-Key) and WS (?token=).
+ *  A 3-segment query value is treated as a JWT (browsers can't set headers
+ *  on a WebSocket upgrade); anything else is an API key. */
+async function resolveCaller(c: any): Promise<Caller | null> {
+  const authHeader = c.req.header('Authorization')
+  if (authHeader?.startsWith('Bearer ')) {
+    const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
+    if (payload?.sub) return { userId: payload.sub, email: payload.email ?? '' }
+    return null
+  }
+  const key = c.req.header('X-API-Key') ?? c.req.query('token') ?? c.req.query('key') ?? ''
+  if (!key) return null
+  if (key.split('.').length === 3) {
+    const payload = await verifyJWT(key, c.env.JWT_SECRET, 'access')
+    if (!payload?.sub) return null
+    const version = await getTokenVersion(c.env.DB, payload.sub)
+    if (version === null || (payload.pv ?? 0) !== version) return null // fresh tokens only
+    return { userId: payload.sub, email: payload.email ?? '' }
+  }
+  const row = await getApiKeyByHash(c.env.DB, await hashApiKey(key))
+  if (!row) return null
+  const uid = String(row.user_id ?? '')
+  if (!uid) return null
+  return { userId: uid, email: '' }
+}
+
+/** The DO namespace, or a 503 response when the binding is absent. */
+function roomNamespace(c: any): DurableObjectNamespace | Response {
+  const ns = c.env.ROOMS as DurableObjectNamespace | undefined
+  if (!ns) return c.json({ error: 'Rooms storage not configured', code: 'rooms_unconfigured' }, 503)
+  return ns
+}
+
+function roomsDisabled(c: any): Response | null {
+  if (c.env.ROOMS_ENABLED === 'false') {
+    return c.json({ error: 'Rooms disabled', enabled: false }, 503)
+  }
+  return null
+}
+
+/** Guard a room-scoped route: auth + membership (owner always passes). */
+async function loadRoomForCaller(c: any): Promise<{ room: any; caller: Caller } | Response> {
+  const disabled = roomsDisabled(c)
+  if (disabled) return disabled
+  const caller = await resolveCaller(c)
+  if (!caller) return c.json({ error: 'Unauthorized' }, 401)
+  const room = await getRoom(c.env.DB, c.req.param('id'))
+  if (!room) return c.json({ error: 'Room not found', code: 'room_not_found' }, 404)
+  if (room.owner_id !== caller.userId && !(await isRoomMember(c.env.DB, room.id, caller.userId))) {
+    return c.json({ error: 'Not a member of this room', code: 'room_not_member' }, 403)
+  }
+  return { room, caller }
+}
+
+/* -- Module info -- */
+app.get('/', async (c) => {
+  const disabled = roomsDisabled(c)
+  if (disabled) return disabled
+  await ensureRoomsTables(c.env.DB)
+  return c.json({
+    status: 'ok',
+    module: 'rooms',
+    version: 'v4.4',
+    endpoints: [
+      'POST /api/v1/rooms                   create a room {name}',
+      'GET  /api/v1/rooms                   list my rooms',
+      'GET  /api/v1/rooms/:id               info + members + online count',
+      'POST /api/v1/rooms/:id/join          become a member',
+      'POST /api/v1/rooms/:id/leave         leave',
+      'POST /api/v1/rooms/:id/messages      post a message (persists + live fan-out)',
+      'GET  /api/v1/rooms/:id/messages      history ?before_id=0&limit=50',
+      'WS   /api/v1/rooms/:id/ws?token=jwt  live socket: messages/typing/presence',
+    ],
+    socket_protocol: {
+      send: '{"type":"message","content":"hi"} | {"type":"typing"}',
+      receive: '{"type":"message",id,room_id,user_id,content,created_at} | {"type":"typing",user_id} | {"type":"presence",online}',
+    },
+  })
+})
+
+/* -- Create a room (creator is owner + first member) -- */
+app.post('/', async (c) => {
+  const disabled = roomsDisabled(c)
+  if (disabled) return disabled
+  const caller = await resolveCaller(c)
+  if (!caller) return c.json({ error: 'Unauthorized' }, 401)
+
+  const body = await parseJson<{ name?: string }>(c)
+  const name = String(body?.name ?? '').trim().slice(0, 80)
+  if (!name) return c.json({ error: 'Room name required', code: 'invalid_body' }, 400)
+
+  await ensureRoomsTables(c.env.DB)
+  const id = crypto.randomUUID()
+  await createRoom(c.env.DB, id, name, caller.userId)
+  await joinRoom(c.env.DB, id, caller.userId)
+  return c.json({ status: 'created', room: { id, name, owner_id: caller.userId, ws_url: `/api/v1/rooms/${id}/ws` } }, 201)
+})
+
+/* -- My rooms -- */
+app.get('/mine', async (c) => {
+  const disabled = roomsDisabled(c)
+  if (disabled) return disabled
+  const caller = await resolveCaller(c)
+  if (!caller) return c.json({ error: 'Unauthorized' }, 401)
+  await ensureRoomsTables(c.env.DB)
+  const rooms = await listRoomsForUser(c.env.DB, caller.userId)
+  return c.json({ rooms, count: rooms.length })
+})
+
+/* -- Room info: members + live online count from the DO -- */
+app.get('/:id', async (c) => {
+  const guard = await loadRoomForCaller(c)
+  if (guard instanceof Response) return guard
+  await ensureRoomsTables(c.env.DB)
+  const members = await countRoomMembers(c.env.DB, guard.room.id)
+  let online = 0
+  const ns = roomNamespace(c)
+  if (ns instanceof Response) return ns
+  try {
+    const stub = ns.get(ns.idFromName(guard.room.id))
+    const res = await stub.fetch(`https://room/room/${guard.room.id}/online`)
+    if (res.ok) online = ((await res.json()) as { online?: number }).online ?? 0
+  } catch {
+    // DO cold/unreachable: report 0 online, the REST data still works
+  }
+  return c.json({ room: guard.room, members, online })
+})
+
+/* -- Join / leave -- */
+app.post('/:id/join', async (c) => {
+  const guard = await loadRoomForCaller(c)
+  if (guard instanceof Response && guard.status !== 403) return guard
+  // Non-members may join an existing room: allow the 403 path through.
+  const caller = guard instanceof Response ? await resolveCaller(c) : guard.caller
+  if (!caller) return c.json({ error: 'Unauthorized' }, 401)
+  await ensureRoomsTables(c.env.DB)
+  const room = guard instanceof Response ? await getRoom(c.env.DB, c.req.param('id')) : guard.room
+  if (!room) return c.json({ error: 'Room not found', code: 'room_not_found' }, 404)
+  await joinRoom(c.env.DB, room.id, caller.userId)
+  return c.json({ status: 'joined', room_id: room.id })
+})
+
+app.post('/:id/leave', async (c) => {
+  const guard = await loadRoomForCaller(c)
+  if (guard instanceof Response) return guard
+  await leaveRoom(c.env.DB, guard.room.id, guard.caller.userId)
+  return c.json({ status: 'left', room_id: guard.room.id })
+})
+
+/* -- Post a message: the DO persists (one code path with the socket
+      protocol) AND fans out to live sockets; if the DO is unreachable we
+      persist directly so the write is never lost. No double insert. -- */
+app.post('/:id/messages', async (c) => {
+  const guard = await loadRoomForCaller(c)
+  if (guard instanceof Response) return guard
+  const body = await parseJson<{ content?: string }>(c)
+  const content = String(body?.content ?? '').trim().slice(0, 4000)
+  if (!content) return c.json({ error: 'Message content required', code: 'invalid_body' }, 400)
+
+  await ensureRoomsTables(c.env.DB)
+  const ns = roomNamespace(c)
+  if (ns instanceof Response) return ns
+  let row: RoomMessageRow
+  try {
+    const stub = ns.get(ns.idFromName(guard.room.id))
+    const res = await stub.fetch(`https://room/room/${guard.room.id}/message`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-uas-user': JSON.stringify({ id: guard.caller.userId, email: guard.caller.email }),
+      },
+      body: JSON.stringify({ content }),
+    })
+    row = (await res.json()) as RoomMessageRow
+    if (!row?.id) throw new Error('do returned no row')
+  } catch {
+    row = await insertRoomMessage(c.env.DB, guard.room.id, guard.caller.userId, content)
+  }
+  return c.json({ status: 'sent', message: row }, 201)
+})
+
+/* -- History: newest first, paginated down by message id -- */
+app.get('/:id/messages', async (c) => {
+  const guard = await loadRoomForCaller(c)
+  if (guard instanceof Response) return guard
+  await ensureRoomsTables(c.env.DB)
+  const before = Math.max(0, Number(c.req.query('before_id') ?? '0') || 0)
+  const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') ?? '50') || 50))
+  const rows: RoomMessageRow[] = before > 0
+    ? await listRoomMessages(c.env.DB, guard.room.id, before, limit)
+    : await latestRoomMessages(c.env.DB, guard.room.id, limit)
+  const nextCursor = rows.length ? rows[rows.length - 1].id : before
+  return c.json({ messages: rows, count: rows.length, next_cursor: nextCursor })
+})
+
+/* -- Live WebSocket: proxy to the room's Durable Object -- */
+app.get('/:id/ws', async (c) => {
+  const disabled = roomsDisabled(c)
+  if (disabled) return disabled
+
+  const caller = await resolveCaller(c)
+  if (!caller) return c.json({ error: 'Unauthorized' }, 401)
+  const room = await getRoom(c.env.DB, c.req.param('id'))
+  if (!room) return c.json({ error: 'Room not found', code: 'room_not_found' }, 404)
+  if (room.owner_id !== caller.userId && !(await isRoomMember(c.env.DB, room.id, caller.userId))) {
+    return c.json({ error: 'Not a member of this room', code: 'room_not_member' }, 403)
+  }
+
+  const upgrade = c.req.header('Upgrade') ?? ''
+  if (!upgrade.toLowerCase().includes('websocket')) {
+    return c.json({ error: 'WebSocket upgrade required', code: 'websocket_required' }, 426)
+  }
+
+  // Forward the ORIGINAL request (upgrade headers included) to the DO, tagged
+  // with the verified identity so the DO trusts this socket's user.
+  const ns = roomNamespace(c)
+  if (ns instanceof Response) return ns
+  const stub = ns.get(ns.idFromName(room.id))
+  const headers = new Headers(c.req.header())
+  headers.set('x-uas-user', JSON.stringify({ id: caller.userId, email: caller.email }))
+  const url = new URL(c.req.url)
+  url.pathname = `/room/${room.id}/ws`
+  const forwarded = new Request(url.toString(), { method: 'GET', headers })
+  return stub.fetch(forwarded)
+})
+
+export default app
