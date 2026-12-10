@@ -42,13 +42,22 @@ export function rateLimitMiddleware() {
     }
     mem.count += 1
 
-    const retryAfter = Math.ceil((windowStart + RATE_LIMIT_WINDOW_MS - now) / 1000)
+    const resetEpoch = Math.ceil((windowStart + RATE_LIMIT_WINDOW_MS) / 1000)
+        const retryAfter = Math.ceil((windowStart + RATE_LIMIT_WINDOW_MS - now) / 1000)
 
-    // Fast path: normal traffic, memory only, zero D1 writes
-    if (mem.count < MEMORY_ESCALATE_AT) {
-      await next()
-      return
-    }
+        /** v4.6: expose the standard X-RateLimit-* headers on the way out. */
+        const setHeaders = (remaining: number) => {
+          c.header('X-RateLimit-Limit', String(RATE_LIMIT_MAX))
+          c.header('X-RateLimit-Remaining', String(Math.max(0, remaining)))
+          c.header('X-RateLimit-Reset', String(resetEpoch))
+        }
+
+        // Fast path: normal traffic, memory only, zero D1 writes
+        if (mem.count < MEMORY_ESCALATE_AT) {
+          await next()
+          setHeaders(RATE_LIMIT_MAX - mem.count)
+          return
+        }
 
     // Escalation: near/over the per-isolate view of the cap - confirm globally
     let row: { count: number } | null = null
@@ -80,10 +89,13 @@ export function rateLimitMiddleware() {
     }
 
     if (row) {
-      const count = row.count ?? 1
-      if (count > RATE_LIMIT_MAX) {
-        return c.json({ error: 'Too many requests', retry_after: retryAfter }, 429)
-      }
+          const count = row.count ?? 1
+          if (count > RATE_LIMIT_MAX) {
+            setHeaders(0)
+            c.header('Retry-After', String(retryAfter))
+            return c.json({ error: 'Too many requests', retry_after: retryAfter }, 429)
+          }
+          setHeaders(RATE_LIMIT_MAX - count)
       // Opportunistic cleanup of stale windows (~1% of escalated requests)
       if (Math.random() < 0.01) {
         try {

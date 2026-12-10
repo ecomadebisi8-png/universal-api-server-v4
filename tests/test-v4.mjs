@@ -36,15 +36,15 @@ async function throttle() {
   if (reqCount > 40) await new Promise((r) => setTimeout(r, 900))
 }
 
-async function req(method, path, { token, apiKey, body } = {}) {
+async function req(method, path, { token, apiKey, body, headers: extraHeaders } = {}) {
   await throttle()
-  const headers = { 'Content-Type': 'application/json' }
+  const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) }
   if (token) headers['Authorization'] = `Bearer ${token}`
   if (apiKey) headers['X-API-Key'] = apiKey
   const r = await fetch(BASE + path, { method, headers, body: body ? JSON.stringify(body) : undefined })
   let data = null
   try { data = await r.json() } catch { /* non-JSON */ }
-  return { status: r.status, data }
+  return { status: r.status, data, headers: r.headers }
 }
 
 async function main() {
@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.5.0', r.data?.version === '4.5.0', `got ${r.data?.version}`)
+  ok('version is 4.6.0', r.data?.version === '4.6.0', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.5.0', r.status === 200 && spec?.info?.version === '4.5.0', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.6.0', r.status === 200 && spec?.info?.version === '4.6.0', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -689,8 +689,49 @@ async function main() {
       r3 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room3Token })
       ok('the kicked member is locked out again (403)', r3.status === 403, `got ${r3.status}`)
 
-    /* -- summary -- */
-    console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
+    /* -- 24. v4.6 the professional-API pack: rate-limit headers, cursor pages, idempotency -- */
+      console.log('— API pack (v4.6)')
+      // 1. rate-limit headers on every response
+      const rl = await req('GET', '/')
+      ok('X-RateLimit-Limit header present (100)', rl.headers?.get('x-ratelimit-limit') === '100', `got ${rl.headers?.get('x-ratelimit-limit')}`)
+      ok('X-RateLimit-Remaining header is numeric', /^\d+$/.test(rl.headers?.get('x-ratelimit-remaining') ?? ''), `got ${rl.headers?.get('x-ratelimit-remaining')}`)
+      ok('X-RateLimit-Reset header is a unix epoch', /^\d{9,}$/.test(rl.headers?.get('x-ratelimit-reset') ?? ''), `got ${rl.headers?.get('x-ratelimit-reset')}`)
+
+      // 2. cursor pagination on the items list (no params = unchanged full list)
+      for (let i = 1; i <= 3; i++) {
+        await req('POST', '/api/v1/db/items', { token, body: { name: `v46 page item ${RUN}-${i}` } })
+      }
+      r = await req('GET', '/api/v1/db/items', { token })
+      ok('items without params still returns the full list', r.status === 200 && Array.isArray(r.data?.items), `got ${r.status}`)
+      r = await req('GET', '/api/v1/db/items?limit=2', { token })
+      const page1 = r.data?.items ?? []
+      const nextCursor = r.data?.next_cursor
+      ok('limit=2 returns exactly 2 items', page1.length === 2, `got ${page1.length}`)
+      ok('a full page carries next_cursor', typeof nextCursor === 'number', `got ${nextCursor}`)
+      r = await req('GET', `/api/v1/db/items?cursor=${nextCursor}&limit=2`, { token })
+      const page2 = r.data?.items ?? []
+      ok('the next page only has older items (no overlap with page 1)', page2.every((m) => !page1.some((p) => p.id === m.id)), `page1=${page1.length} page2=${page2.length}`)
+
+      // 3. idempotency: replay the SAME key + body, reject the same key with a new body
+      const idemKey = `uite-${RUN}`
+      r = await req('POST', '/api/v1/db/items', { token, body: { name: `idempotent ${RUN}` }, headers: { 'Idempotency-Key': idemKey } })
+      const firstId = r.data?.id
+      ok('first write with a key succeeds (201)', r.status === 201 && !!firstId, `got ${r.status}`)
+      r = await req('POST', '/api/v1/db/items', { token, body: { name: `idempotent ${RUN}` }, headers: { 'Idempotency-Key': idemKey } })
+      ok('the replay returns the SAME item (no second write)', r.status === 201 && r.data?.id === firstId, `first=${firstId} replay=${r.data?.id}`)
+      ok('the replay is flagged Idempotent-Replay: true', r.headers?.get('idempotent-replay') === 'true', `got ${r.headers?.get('idempotent-replay')}`)
+      r = await req('POST', '/api/v1/db/items', { token, body: { name: `different body ${RUN}` }, headers: { 'Idempotency-Key': idemKey } })
+      ok('same key with a DIFFERENT body → 422 idempotency_key_reuse', r.status === 422 && r.data?.code === 'idempotency_key_reuse', `got ${r.status} ${r.data?.code ?? ''}`)
+      r = await req('POST', '/api/v1/db/items', { token, body: { name: `idempotent ${RUN}` } })
+      ok('a write with NO key still works normally (opt-in)', r.status === 201, `got ${r.status}`)
+      // the key is scoped per caller: a different user's identical key is a different write
+      const roomIdemUser = `${RUN}idem@example.com`
+      let ri = await req('POST', '/api/v1/auth/register', { body: { email: roomIdemUser, password: 'IdemPass-123', name: 'idem' } })
+      ri = await req('POST', '/api/v1/db/items', { token: ri.data?.access_token, body: { name: `idempotent ${RUN}` }, headers: { 'Idempotency-Key': idemKey } })
+      ok('the same key string from a DIFFERENT user is allowed (per-caller scope)', ri.status === 201 && ri.data?.id !== firstId, `got ${ri.status}`)
+
+      /* -- summary -- */
+      console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
   if (failures.length) {
     console.log('Failed tests:')
     for (const f of failures) console.log('  - ' + f)

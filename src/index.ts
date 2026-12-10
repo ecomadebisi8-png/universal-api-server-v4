@@ -38,6 +38,8 @@ import apiKeysDefault from './routes/api-keys-default'
 import apps from './routes/apps'
 import webhooks from './routes/webhooks'
 import rooms from './routes/rooms'
+import { idempotency } from './middleware/idempotency'
+import { pruneIdempotencyKeys } from './lib/idempotency'
 // v4.4: the live side of a room (one Durable Object per room id)
 export { ChatRoom } from './durable-objects/ChatRoom'
 
@@ -72,6 +74,15 @@ app.use('*', requestLogMiddleware)
 // environment with REGISTER_LIMIT_HOURLY / FORGOT_LIMIT_HOURLY vars.
 app.use('/api/v1/auth/register', routeLimit('register', 20))
 app.use('/api/v1/auth/forgot', routeLimit('forgot', 10))
+/* v4.6: Idempotency-Key replay protection on the write-heavy POST paths.
+   No header → the routes behave exactly as before (opt-in). Must be
+   registered BEFORE the route mounts below — Hono runs handlers in
+   registration order, so middleware added after a route would never
+   intercept its request. */
+app.use('/api/v1/db/items', idempotency())
+app.use('/api/v1/webhooks', idempotency())
+app.use('/api/v1/apps', idempotency())
+app.use('/api/v1/rooms', idempotency())
 
 // Idempotent table bootstrap, once per isolate (endpoints also self-heal)
 app.use('*', async (c, next) => {
@@ -195,6 +206,8 @@ export default {
         }
       }
       const pruned = await pruneOldData(env.DB)
+      const idemPruned = await pruneIdempotencyKeys(env.DB)
+      if (idemPruned > 0) console.log('[CRON] idempotency keys expired:', idemPruned)
       console.log('[CRON] pruned:', JSON.stringify(pruned))
     }
     ctx.waitUntil(run().catch((e) => console.error('[CRON] failed:', e instanceof Error ? e.message : String(e))))

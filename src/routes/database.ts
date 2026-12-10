@@ -4,7 +4,7 @@
 
 import { Hono } from 'hono'
 import type { Bindings, Variables } from '../types'
-import { ensureAuthTablesOnce, getAppRow, createItemRow, listItemRows } from '../lib/db'
+import { ensureAuthTablesOnce, getAppRow, createItemRow, listItemRows, listItemRowsPage } from '../lib/db'
 import { publishEvent } from '../lib/events'
 import { parseJson } from '../lib/request'
 import { authOrApiKey } from '../middleware/auth'
@@ -29,6 +29,24 @@ database.get('/items', async (c) => {
   const requested = c.req.query('app_id') ?? null
   // A scoped key cannot escape its app — the filter is forced.
   const appId = key?.app_id ?? requested
+  // v4.6: opt-in cursor pagination (?cursor=<id>&limit=N). Without any
+  // param the route returns the full list exactly as before — no client
+  // breaks on upgrade.
+  const cursorParam = c.req.query('cursor') ?? c.req.query('before_id')
+  const limitParam = c.req.query('limit')
+  if (cursorParam || limitParam) {
+    const beforeId = Math.max(0, Number(cursorParam ?? '0') || 0)
+    const limit = Math.min(Math.max(Number(limitParam ?? '50') || 50, 1), 100)
+    const items = await listItemRowsPage(c.env.DB, appId, beforeId, limit)
+    const nextCursor = items.length === limit ? (items[items.length - 1] as { id: number }).id : null
+    return c.json({
+      items,
+      count: items.length,
+      app_id: appId ?? null,
+      next_cursor: nextCursor,
+      pagination: 'cursor',
+    })
+  }
   const items = await listItemRows(c.env.DB, appId)
   return c.json({ items, count: items.length, app_id: appId ?? null })
 })

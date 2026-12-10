@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.5.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
+**v4.6.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile, rooms)
@@ -717,11 +717,13 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
   request, member caps (`409 room_full`), closed rooms, admin rooms dashboard
   (stats/kick/limit/close/force-approve), the WS dials the right host
   (`Store.base`, not `location.host`) — 194/194 live
-- **v4.6 (next)** — the professional-API pack: `Idempotency-Key` replay
-  protection, `X-RateLimit-*` headers on 429s, then Turnstile on auth
-  endpoints; after that: real OTP email delivery via Brevo (flip
-  `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
-  (Hugging Face AutoTrain → `wrangler ai finetune`)
+- **v4.6** — ✅ the professional-API pack: `X-RateLimit-Limit/Remaining/Reset`
+  headers (+`Retry-After` on 429), cursor pagination on `/db/items`
+  (`?cursor=&limit=`), and `Idempotency-Key` replay protection on the
+  write-heavy POSTs (24h TTL, `422 idempotency_key_reuse`) — 207/207 live
+- **v4.7 (next)** — Turnstile on auth endpoints; after that: real OTP email
+  delivery via Brevo (flip `DEV_OTP_ECHO` to false then), `uas-default` LoRA
+  training (Hugging Face AutoTrain → `wrangler ai finetune`)
 - **v4.0+** — multi-tenant workspaces, OAuth2-as-provider, Durable Object
   realtime rooms, queues for all background work
 
@@ -779,7 +781,7 @@ src/routes/         one file per module (auth, ai, apps, db, events, webhooks…
 src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store, rooms, hibp…
 src/durable-objects/ ChatRoom — one Durable Object per room (live sockets, typing, presence)
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v4.mjs — 194/194; older suites kept as history) + results files
+tests/              live test suites (test-v4.mjs — 207/207; older suites kept as history) + results files
 examples/           node-usage.mjs + python-usage.py — real usage, end to end
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README

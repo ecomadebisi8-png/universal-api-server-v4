@@ -52,6 +52,47 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.6.0] — 2026-12-10 · the professional-API pack · 207/207 live
+
+Deploy `70c2dd1d`. The three things every production-grade API eventually
+needs, all opt-in — nothing changes for clients that don't use them.
+
+**Rate-limit headers:** every response now carries the standard trio —
+`X-RateLimit-Limit: 100`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (unix
+epoch) — computed from the live memory/D1 counter, and the 429 adds
+`Retry-After`. Clients can back off intelligently instead of hammering into a
+wall.
+
+**Cursor pagination:** `GET /api/v1/db/items?cursor=<id>&limit=N` (1..100,
+default 50 when any param is present). Cursor = the last item id you saw, so
+pages never shift while you scroll — no offset drift, no missed rows.
+`next_cursor: null` means you're at the end. With no params the route returns
+the full list exactly as before.
+
+**Idempotency-Key replay protection** (`src/middleware/idempotency.ts` +
+`idempotency_keys` table): POST to `/api/v1/db/items`, `/api/v1/webhooks`,
+`/api/v1/apps`, `/api/v1/rooms` (incl. room messages) accepts an
+`Idempotency-Key` header. First use stores key + request fingerprint +
+response (24h TTL, pruned by the daily cron). A replay of the SAME key with
+the SAME body returns the stored response byte-for-byte, flagged
+`Idempotent-Replay: true` — the second write never happens. The same key with
+a DIFFERENT body is a client bug → `422 idempotency_key_reuse`. No header →
+the route behaves exactly as before (fully opt-in). Only responses under 500
+are stored (a server fault isn't a record of a write).
+
+One real bug caught while building this: the first version scoped keys via
+`c.get('user')`, but app-level middleware runs BEFORE route auth, so every
+request scoped as `anon` — two accounts using the same literal key would
+collide, and one user's replayed response could be served to another. Keys
+are now scoped by the credential header (unique per account, unforgeable).
+The suite has a dedicated cross-user test that now passes.
+
+**Tests:** section 24 — the three headers on a live response, cursor pages
+without overlap, replay-same-body/no-second-write, the `Idempotent-Replay`
+flag, the 422 on a mismatched body, opt-in behaviour with no header, and the
+cross-user scope. **207/207 live**; SDK smoke 16/16. Test users from the run
+deleted; the DB is back to the 5 real accounts.
+
 ## [4.5.0] — 2026-12-10 · invites, join approval & admin room controls · 194/194 live
 
 Deploy `3921c51f`. Everything the rooms console was missing to actually

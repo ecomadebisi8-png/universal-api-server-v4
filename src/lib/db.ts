@@ -711,6 +711,23 @@ export async function listItemRows(db: D1Database, appId?: string | null) {
   return results ?? []
 }
 
+/**
+ * v4.6: cursor-paginated items. Stable cursor = the last item id seen
+ * (`before_id`), so pages never shift while clients scroll.
+ */
+export async function listItemRowsPage(db: D1Database, appId: string | null, beforeId: number, limit: number) {
+  if (appId) {
+    const { results } = await db.prepare(
+      `SELECT * FROM items WHERE app_id = ? AND id < ? ORDER BY id DESC LIMIT ?`
+    ).bind(appId, beforeId || Number.MAX_SAFE_INTEGER, limit).all()
+    return results ?? []
+  }
+  const { results } = await db.prepare(
+    `SELECT * FROM items WHERE id < ? ORDER BY id DESC LIMIT ?`
+  ).bind(beforeId || Number.MAX_SAFE_INTEGER, limit).all()
+  return results ?? []
+}
+
 /* -- AI conversations & memory (v3.6) -- */
 
 export type ConversationRow = {

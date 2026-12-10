@@ -140,6 +140,13 @@ signature verify — plus a registry entry (npm/PyPI) per SDK.)
 23. **Feature flags** — per-user/per-key boolean flags from D1, checked in
   middleware. 🟡
 
+## v4.6 — The professional-API pack — ✅ SHIPPED (2026-12-10)
+
+X-RateLimit-Limit/Remaining/Reset on every response + Retry-After on 429,
+cursor pagination on /db/items (opt-in via ?cursor&limit), Idempotency-Key
+replay protection on the write-heavy POSTs (per-credential scoped, 24h TTL,
+cron-pruned, 422 on key+body mismatch). 207/207 live. See CHANGELOG [4.6.0].
+
 ## v4.5 — Invites, join approval, admin room controls — ✅ SHIPPED (2026-12-10)
 
 Invite codes + links that reuse the same rooms.html UI route (base via
