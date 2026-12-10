@@ -20,10 +20,16 @@
     </div>
   </section>
 
+  <div class="card" id="rm-invite-landing" style="display:none;margin-bottom:16px">
+    <div class="card-title">✉️ You've been invited to a room</div>
+    <div class="card-desc">Invite code <span class="mono" id="rm-invite-code"></span> — one click and you're a member, with the room opened and history loaded.</div>
+    <button class="btn primary" id="rm-invite-join" style="flex:none">Join this room</button>
+  </div>
+
   <div class="grid2">
     <div class="card">
       <div class="card-title">🏠 Rooms</div>
-      <div class="card-desc">Create a room, load your rooms, read info (member count + live online count from the room's Durable Object), join or leave.</div>
+      <div class="card-desc">Create a room, load your rooms, read info (member count + live online count from the room's Durable Object), join or leave. Click a room card to open it.</div>
       <div class="row"><input class="input" id="rm-name" placeholder="room name" style="flex:2;min-width:200px"><button class="btn primary" style="flex:none" onclick="createRoomUi()">Create</button><button class="btn ghost" style="flex:none" onclick="loadMyRooms()">My rooms</button></div>
       <div class="row"><input class="input" id="rm-room-id" placeholder="or paste a room id to open it" style="flex:3;min-width:240px"><button class="btn" style="flex:none" onclick="openRoomUi()">Open</button></div>
       <div class="record-grid" id="rooms-grid" style="margin-top:12px"><div class="console-empty">// your rooms appear here</div></div>
@@ -31,8 +37,21 @@
 
     <div class="card">
       <div class="card-title">💬 Chat</div>
-      <div class="card-desc">REST post (persists + fans out) or the live socket. The socket also shows typing indicators and presence — open this page in a second browser/tab to watch messages fly in real time.</div>
-      <div class="row"><input class="input" id="rm-who" placeholder="join as email (optional — uses your login)" style="flex:2;min-width:200px"><button class="btn" style="flex:none" onclick="joinRoomUi()">Join</button><button class="btn ghost" style="flex:none" onclick="leaveRoomUi()">Leave</button></div>
+      <div class="card-desc">REST post (persists + fans out) or the live socket. The socket also shows typing indicators and presence — open this page in a second browser/tab as another member and watch messages fly in real time.</div>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="btn ghost" style="flex:none" onclick="requestJoinUi()">Request to join</button>
+        <button class="btn ghost" style="flex:none" onclick="leaveRoomUi()">Leave</button>
+        <input class="input" id="rm-invite" placeholder="invite by email: temi@gmail.com" style="flex:2;min-width:220px">
+        <button class="btn" style="flex:none" onclick="inviteMember()">Add member</button>
+        <button class="btn ghost" style="flex:none" onclick="loadMembers()">Refresh members</button>
+      </div>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap">
+        <button class="btn" style="flex:none" onclick="getInviteLink()">Invite link</button>
+        <button class="btn ghost" style="flex:none" id="rm-invite-toggle" onclick="toggleInviteCodes()">Disable invite codes</button>
+        <button class="btn ghost" style="flex:none" onclick="loadRequests()">Join requests</button>
+      </div>
+      <div class="record-grid" id="room-requests" style="margin-top:12px"><div class="console-empty">// pending join requests appear here (owner only)</div></div>
+      <div class="record-grid" id="room-members" style="margin-top:12px"><div class="console-empty">// members appear here (the owner can remove anyone but themselves)</div></div>
       <div class="record-grid" id="room-info" style="margin-top:12px"><div class="console-empty">// room info: name, members, online</div></div>
       <div class="row" style="margin-top:10px"><input class="input" id="rm-content" placeholder="say something…" style="flex:3;min-width:240px" onkeydown="if(event.key==='Enter')postMessageUi()"><button class="btn primary" style="flex:none" onclick="postMessageUi()">Send (REST)</button><button class="btn" style="flex:none" onclick="sendTyping()">Typing</button></div>
       <div class="row" style="margin-top:10px"><button class="btn ghost" style="flex:none" onclick="loadHistory()">Load history</button><button class="btn ghost" style="flex:none" id="rm-socket-btn" onclick="toggleSocket()">Connect live socket</button></div>
@@ -46,6 +65,7 @@
 let currentRoom = null      // room id
 let ws = null               // live socket
 let cursorId = 0            // history pagination cursor
+let socketOpened = false    // distinguishes "handshake rejected" from "dropped later"
 
 function g(id) { return document.getElementById(id).value.trim() }
 /** Local copy of the shared timestamp formatter (fmtK lives per-page). */
@@ -59,6 +79,7 @@ function wireRoomCards(rooms) {
       currentRoom = rooms[i].id
       document.getElementById('rm-room-id').value = currentRoom
       refreshRoomInfo()
+      loadMembers()
       loadHistory()
     })
   })
@@ -88,6 +109,7 @@ async function createRoomUi() {
     document.getElementById('rm-room-id').value = currentRoom
     toast('ok', 'Room created', currentRoom)
     await refreshRoomInfo()
+    loadMembers()
     loadMyRooms()
   } else {
     toast('err', 'Create failed (' + r.status + ')', String(r.data?.error ?? ''))
@@ -112,6 +134,7 @@ async function openRoomUi() {
   currentRoom = g('rm-room-id')
   if (!currentRoom) return toast('err', 'No room', 'Paste a room id first')
   await refreshRoomInfo()
+  await loadMembers()
   await loadHistory()
 }
 
@@ -131,12 +154,21 @@ async function refreshRoomInfo() {
   ])
 }
 
-async function joinRoomUi() {
+/** Request to join by room id — the owner must approve before the room opens. */
+async function requestJoinUi() {
   if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
   const r = await api('POST', `/api/v1/rooms/${currentRoom}/join`, {})
   consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/join`, r)
-  toast(r.status === 200 ? 'ok' : 'err', r.status === 200 ? 'Joined' : `Join failed (${r.status})`, String(r.data?.code ?? ''))
-  await refreshRoomInfo()
+  if (r.status === 202) {
+    toast('ok', 'Request sent', 'The room owner must approve it — you will see the room under My rooms after that')
+    logLine('sys', 'join request sent — waiting for the owner to approve')
+  } else if (r.status === 200) {
+    toast('ok', 'You are already a member', '')
+    await refreshRoomInfo()
+    await loadMembers()
+  } else {
+    toast('err', `Request failed (${r.status})`, String(r.data?.code ?? r.data?.error ?? ''))
+  }
 }
 
 async function leaveRoomUi() {
@@ -145,6 +177,183 @@ async function leaveRoomUi() {
   consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/leave`, r)
   toast(r.status === 200 ? 'ok' : 'err', r.status === 200 ? 'Left the room' : `Leave failed (${r.status})`, String(r.data?.code ?? ''))
   await refreshRoomInfo()
+  await loadMembers()
+}
+
+/** Member list: emails + roles, with owner-only Remove buttons wired post-render. */
+async function loadMembers() {
+  if (!currentRoom) return
+  const r = await api('GET', `/api/v1/rooms/${currentRoom}/members`)
+  consoleLog('console', 'GET', `/api/v1/rooms/${currentRoom}/members`, r)
+  if (r.status !== 200) {
+    if (r.status === 403) logLine('sys', 'not a member of this room yet — join, or get invited by the owner')
+    return
+  }
+  const members = r.data?.members ?? []
+  const you = r.data?.you ?? ''
+  const owner = r.data?.owner_id ?? ''
+  renderCards('room-members', members.map((m) => ({
+    email: m.email || (m.user_id || '').slice(0, 8) + '…',
+    role: m.user_id === owner ? 'owner' : (m.user_id === you ? 'you' : 'member'),
+    joined: fmtK(m.joined_at),
+    user_id: m.user_id,
+  })), [
+    { label: 'member', get: (x) => x.email },
+    { label: 'role', get: (x) => x.role, color: (x) => x.role === 'owner' ? 'var(--cyan)' : (x.role === 'you' ? 'var(--green)' : 'var(--muted)') },
+    { label: 'joined', get: (x) => x.joined },
+  ])
+  if (you && you === owner) {
+    document.querySelectorAll('#room-members .record').forEach((card, i) => {
+      const m = members[i]
+      if (!m || m.user_id === owner) return
+      if (m.status === 'pending') {
+        // pending request sitting in the member list: approve or deny
+        const ok = document.createElement('button')
+        ok.className = 'btn primary'
+        ok.style.flex = 'none'
+        ok.textContent = 'Approve'
+        ok.onclick = (e) => { e.stopPropagation(); approveRequest(m) }
+        const no = document.createElement('button')
+        no.className = 'btn danger'
+        no.style.flex = 'none'
+        no.textContent = 'Deny'
+        no.onclick = (e) => { e.stopPropagation(); kickMember(m) }
+        card.append(ok, no)
+        return
+      }
+      const btn = document.createElement('button')
+      btn.className = 'btn danger'
+      btn.style.flex = 'none'
+      btn.textContent = 'Remove'
+      btn.onclick = (e) => { e.stopPropagation(); kickMember(m) }
+      card.appendChild(btn)
+    })
+  }
+}
+
+/** Invite by email (owner only) — the server adds that account's membership. */
+async function inviteMember() {
+  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
+  const email = g('rm-invite')
+  if (!email) return toast('err', 'Email required', 'Type the email of the account to add')
+  const r = await api('POST', `/api/v1/rooms/${currentRoom}/members`, { email })
+  consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/members`, r)
+  if (r.status === 201) {
+    document.getElementById('rm-invite').value = ''
+    toast('ok', 'Member added', `${email} can now open this room and connect live`)
+    await loadMembers()
+    await refreshRoomInfo()
+  } else if (r.status === 404) {
+    toast('err', 'No such account', 'They need to register on this server first')
+  } else if (r.status === 403) {
+    toast('err', 'Owner only', 'Only the room owner can add members')
+  } else {
+    toast('err', `Invite failed (${r.status})`, String(r.data?.error ?? ''))
+  }
+}
+
+/** Owner: mint (or rotate) the invite code and show the shareable UI URL. */
+async function getInviteLink() {
+  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
+  const r = await api('POST', `/api/v1/rooms/${currentRoom}/invite`, {})
+  consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/invite`, r)
+  if (r.status !== 200) {
+    return toast('err', r.status === 403 ? 'Owner only' : `Failed (${r.status})`, String(r.data?.code ?? ''))
+  }
+  const url = r.data?.invite_url ?? ''
+  const el = document.getElementById('room-requests')
+  if (el.querySelector('.console-empty')) el.replaceChildren()
+  const row = document.createElement('div')
+  row.className = 'record-row'
+  const label = document.createElement('span')
+  label.className = 'record-title'
+  label.textContent = 'invite link'
+  const code = document.createElement('span')
+  code.className = 'record-meta'
+  code.textContent = url
+  code.style.wordBreak = 'break-all'
+  const copy = document.createElement('button')
+  copy.className = 'btn ghost'
+  copy.style.flex = 'none'
+  copy.textContent = 'Copy'
+  copy.onclick = () => {
+    navigator.clipboard.writeText(url).then(
+      () => toast('ok', 'Copied', 'Share it with anyone — it works with their existing login'),
+      () => toast('err', 'Copy failed', url)
+    )
+  }
+  row.append(label, code, copy)
+  el.prepend(row)
+  toast('ok', 'Invite link ready', 'Anyone with it joins instantly — rotate it to revoke')
+}
+
+/** Owner: enable / disable invite codes for this room. */
+async function toggleInviteCodes() {
+  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
+  const btn = document.getElementById('rm-invite-toggle')
+  const willEnable = btn.textContent.startsWith('Enable')
+  const r = await api('POST', `/api/v1/rooms/${currentRoom}/invite/toggle`, { enabled: willEnable })
+  consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/invite/toggle`, r)
+  if (r.status === 200) {
+    toast('ok', willEnable ? 'Invite codes enabled' : 'Invite codes disabled', '')
+    btn.textContent = willEnable ? 'Disable invite codes' : 'Enable invite codes'
+  } else {
+    toast('err', `Failed (${r.status})`, String(r.data?.code ?? ''))
+  }
+}
+
+/** Owner: the pending join-request queue, with Approve buttons. */
+async function loadRequests() {
+  if (!currentRoom) return
+  const r = await api('GET', `/api/v1/rooms/${currentRoom}/requests`)
+  consoleLog('console', 'GET', `/api/v1/rooms/${currentRoom}/requests`, r)
+  if (r.status === 403) { logLine('sys', 'only the room owner can review join requests'); return }
+  if (r.status !== 200) return
+  const requests = r.data?.requests ?? []
+  renderCards('room-requests', requests.map((m) => ({
+    email: m.email || (m.user_id || '').slice(0, 8) + '…',
+    asked: fmtK(m.joined_at),
+    user_id: m.user_id,
+  })), [
+    { label: 'requested', get: (x) => x.email },
+    { label: 'at', get: (x) => x.asked },
+  ])
+  document.querySelectorAll('#room-requests .record').forEach((card, i) => {
+    const m = requests[i]
+    if (!m) return
+    const btn = document.createElement('button')
+    btn.className = 'btn primary'
+    btn.style.flex = 'none'
+    btn.textContent = 'Approve'
+    btn.onclick = (e) => { e.stopPropagation(); approveRequest(m) }
+    card.appendChild(btn)
+  })
+  if (!requests.length) toast('ok', 'No pending requests', 'The queue is empty')
+}
+
+async function approveRequest(m) {
+  const r = await api('POST', `/api/v1/rooms/${currentRoom}/requests/${m.user_id}/approve`, {})
+  consoleLog('console', 'POST', `/api/v1/rooms/${currentRoom}/requests/${m.user_id}/approve`, r)
+  if (r.status === 200) {
+    toast('ok', 'Approved', `${m.email || m.user_id} is now a member and can connect live`)
+    await loadRequests()
+    await loadMembers()
+    await refreshRoomInfo()
+  } else {
+    toast('err', `Approve failed (${r.status})`, String(r.data?.code ?? r.data?.error ?? ''))
+  }
+}
+
+async function kickMember(m) {
+  const r = await api('DELETE', `/api/v1/rooms/${currentRoom}/members`, { user_id: m.user_id })
+  consoleLog('console', 'DELETE', `/api/v1/rooms/${currentRoom}/members`, r)
+  if (r.status === 200) {
+    toast('ok', 'Member removed', m.email || m.user_id)
+    await loadMembers()
+    await refreshRoomInfo()
+  } else {
+    toast('err', `Remove failed (${r.status})`, String(r.data?.code ?? r.data?.error ?? ''))
+  }
 }
 
 /* -- messages -- */
@@ -175,32 +384,63 @@ async function loadHistory() {
   cursorId = r.data?.next_cursor ?? cursorId
 }
 
-/* -- live socket -- */
+/* -- live socket --
+   The URL is built from Store.base (the WORKER), never location.host: this
+   page is served from GitHub Pages, so location.host would dial github.io —
+   that was the v4.4.0 "socket error" bug. Sign-in AND membership are
+   confirmed before dialing, so a failure shows a real reason, not a dead
+   socket. */
 function toggleSocket() {
   if (ws) { ws.close(); return }
-  if (!currentRoom) return toast('err', 'No room open', 'Open a room first')
-  // The socket authenticates with ?token=<jwt> (browsers can't set headers on an upgrade)
+  if (!currentRoom) return toast('err', 'No room open', 'Open or create a room first')
   const token = Store.token || Store.apiKey
-  if (!token) return toast('err', 'Not signed in', 'Log in on auth.html first (the socket needs a JWT)')
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/rooms/${currentRoom}/ws?token=${encodeURIComponent(token)}`
-  ws = new WebSocket(url)
+  if (!token) {
+    logLine('sys', 'no credential — sign in on auth.html first, or paste an API key in the token bar')
+    return toast('err', 'Not signed in', 'The live socket needs your JWT (or an API key) — auth.html sets it')
+  }
+  api('GET', `/api/v1/rooms/${currentRoom}`).then((r) => {
+    if (r.status === 403) {
+      logLine('sys', 'handshake blocked: you are not a member of this room')
+      return toast('err', 'Not a member', 'Hit "Join as me", or ask the room owner to add your email')
+    }
+    if (r.status !== 200) {
+      return toast('err', `Room check failed (${r.status})`, String(r.data?.code ?? r.data?.error ?? ''))
+    }
+    openSocket(token)
+  })
+}
+
+function openSocket(token) {
+  const u = new URL(Store.base)
+  u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'
+  u.pathname = `/api/v1/rooms/${currentRoom}/ws`
+  u.search = `?token=${encodeURIComponent(token)}`
+  socketOpened = false
+  logLine('sys', `dialing ${u.host} …`)
+  ws = new WebSocket(u.toString())
   ws.onopen = () => {
+    socketOpened = true
     document.getElementById('rm-socket-btn').textContent = 'Disconnect live socket'
     logLine('sys', 'socket connected — live messages, typing and presence stream in')
   }
   ws.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') return
     let payload = null
     try { payload = JSON.parse(ev.data) } catch { return }
-    if (payload.type === 'message') logLine('them', `${String(payload.user_id ?? '').slice(0, 8)}…: ${payload.content}`)
-    else if (payload.type === 'typing') logLine('sys', `${String(payload.user_id ?? '').slice(0, 8)}… is typing`)
+    if (payload.type === 'message') logLine('them', `${(payload.user_id || '').slice(0, 8)}…: ${payload.content}`)
+    else if (payload.type === 'typing') logLine('sys', `${(payload.user_id || '').slice(0, 8)}… is typing`)
     else if (payload.type === 'presence') logLine('sys', `presence: ${payload.online} online`)
   }
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    const why = socketOpened
+      ? `socket closed (code ${ev.code || '—'}) — refresh and reconnect`
+      : 'handshake rejected — the server refused the upgrade (sign-in or membership)'
+    logLine('sys', why)
+    if (!socketOpened) toast('err', 'Socket rejected', why)
     ws = null
     document.getElementById('rm-socket-btn').textContent = 'Connect live socket'
-    logLine('sys', 'socket closed')
   }
-  ws.onerror = () => { logLine('sys', 'socket error — check that you are a member and signed in') }
+  ws.onerror = () => { logLine('sys', 'socket error — see the line above for the reason') }
 }
 
 function sendTyping() {
@@ -208,8 +448,44 @@ function sendTyping() {
   else toast('err', 'Socket not connected', 'Connect the live socket first')
 }
 
+/* -- Landing with ?invite=<code>&room=<id>: the SAME UI route, no extra page.
+      Shows who invited you and joins you in one click. */
+function handleInviteLanding() {
+  const params = new URLSearchParams(location.search)
+  const code = params.get('invite')
+  const roomId = params.get('room')
+  if (!code) return
+  if (!Store.token && !Store.apiKey) {
+    logLine('sys', 'you opened an invite link — sign in on auth.html first, then come back to this link')
+    toast('err', 'Sign in first', 'Open the link again after signing in — your login completes the join')
+    return
+  }
+  if (roomId) {
+    currentRoom = roomId
+    document.getElementById('rm-room-id').value = roomId
+  }
+  const banner = document.getElementById('rm-invite-landing')
+  banner.style.display = 'block'
+  document.getElementById('rm-invite-code').textContent = code
+  document.getElementById('rm-invite-join').onclick = async () => {
+    const r = await api('POST', '/api/v1/rooms/join-by-invite', { code })
+    consoleLog('console', 'POST', '/api/v1/rooms/join-by-invite', r)
+    if (r.status === 201 || r.status === 200) {
+      banner.style.display = 'none'
+      toast('ok', 'You are in', 'Room opened — connect the live socket below')
+      await refreshRoomInfo()
+      await loadMembers()
+      await loadMyRooms()
+      await loadHistory()
+    } else {
+      toast('err', `Join failed (${r.status})`, String(r.data?.code ?? r.data?.error ?? ''))
+    }
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   if (Store.token || Store.apiKey) loadMyRooms()
+  handleInviteLanding()
 })
 </script>
 </body>

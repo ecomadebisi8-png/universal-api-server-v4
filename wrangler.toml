@@ -42,6 +42,13 @@ LOGIN_LOCKOUT_DURATION_SECONDS = "900"
 HIBP_CHECK_ENABLED = "true"
 # v4.4 realtime rooms module; set "false" to disable (503s)
 ROOMS_ENABLED = "true"
+# v4.5: the UI base URLs used to build invite links (change when the console
+# moves — e.g. a custom domain later). The invite link reuses the SAME
+# rooms.html UI route; ROOMS_UI_BASE_DEV is what wrangler dev serves.
+ROOMS_UI_BASE = "https://ecomadebisi8-png.github.io/universal-api-server-v4"
+ROOMS_UI_BASE_DEV = "http://localhost:8787"
+# The path appended to the base: the rooms console page itself.
+ROOMS_UI_PATH = "/test-ui/rooms.html"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

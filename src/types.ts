@@ -57,6 +57,10 @@ export type Bindings = {
   HIBP_CHECK_ENABLED?: string
   /** v4.4 realtime rooms module; 'false' disables */
   ROOMS_ENABLED?: string
+  /** v4.5 invite-link UI base (prod UI) + its dev twin + the UI path */
+  ROOMS_UI_BASE?: string
+  ROOMS_UI_BASE_DEV?: string
+  ROOMS_UI_PATH?: string
 }
 
 export type Variables = {

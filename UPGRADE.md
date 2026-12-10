@@ -140,6 +140,15 @@ signature verify — plus a registry entry (npm/PyPI) per SDK.)
 23. **Feature flags** — per-user/per-key boolean flags from D1, checked in
   middleware. 🟡
 
+## v4.5 — Invites, join approval, admin room controls — ✅ SHIPPED (2026-12-10)
+
+Invite codes + links that reuse the same rooms.html UI route (base via
+ROOMS_UI_BASE / ROOMS_UI_BASE_DEV / ROOMS_UI_PATH vars), join-by-room-id as an
+owner-approved pending request, member caps (409 room_full), closed rooms
+(403 room_closed), admin rooms dashboard with stats/kick/limit/close/
+force-approve, and the WS dials Store.base instead of location.host. 194/194
+live. See CHANGELOG [4.5.0].
+
 ## v4.4 — Realtime rooms + OpenAI streaming — ✅ SHIPPED (2026-12-09)
 
 Realtime rooms on Durable Objects: rooms + members + message log in D1 (the

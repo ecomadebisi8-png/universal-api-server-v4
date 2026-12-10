@@ -142,7 +142,41 @@
       </div>
 
   <div class="card">
-    <div class="card-title">🗺️ Endpoint map</div>
+      <div class="card-title">🏠 Rooms management</div>
+      <div class="card-desc">GET /api/v1/admin/rooms — every room with member/pending/message counts, invite flags, limits and close state (any level reads). Full admins can close or reopen a room, cap its members, toggle its invite codes, force-approve a request, or kick a member out of any room.</div>
+      <div class="row">
+        <button class="btn primary" onclick="loadRooms()">Load rooms</button>
+      </div>
+      <div class="grid three" id="rooms-stats" style="display:none;margin:12px 0">
+        <div class="stat"><div class="k">Rooms</div><div class="v accent" id="rm-total">0</div></div>
+        <div class="stat"><div class="k">Active members</div><div class="v cyan" id="rm-members">0</div></div>
+        <div class="stat"><div class="k">Pending requests</div><div class="v" id="rm-pending" style="color:var(--amber)">0</div></div>
+        <div class="stat"><div class="k">Closed rooms</div><div class="v" id="rm-closed" style="color:var(--red)">0</div></div>
+      </div>
+      <div class="record-grid" id="rooms-grid"><div class="console-empty">// load rooms to see the cards</div></div>
+      <div class="divider"></div>
+      <div class="row" style="flex-wrap:wrap">
+        <input class="input" id="rk-room-id" placeholder="room id (from a card above)" style="flex:2;min-width:240px">
+        <select class="input" id="rk-action" style="max-width:190px">
+          <option value="close">close room</option>
+          <option value="reopen">reopen room</option>
+          <option value="invites-on">enable invite codes</option>
+          <option value="invites-off">disable invite codes</option>
+        </select>
+        <button class="btn" style="flex:none" onclick="roomAction()">Apply</button>
+      </div>
+      <div class="row">
+        <input class="input" id="rk-limit" placeholder="max members (0 = unlimited)" style="max-width:240px">
+        <button class="btn" style="flex:none" onclick="roomLimit()">Set limit</button>
+        <input class="input" id="rk-user-id" placeholder="member user id to kick / approve" style="flex:2;min-width:240px">
+        <button class="btn danger" style="flex:none" onclick="roomKick()">Kick</button>
+        <button class="btn ghost" style="flex:none" onclick="roomApprove()">Approve</button>
+      </div>
+      <div class="hint">A closed room refuses joins, requests, invites and new messages — members can still read history. A member cap returns <span class="mono">409 room_full</span> to the next joiner. Every action here is written to the audit trail.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🗺️ Endpoint map</div>
     <div class="endpoint-terms">
       <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/me</span></div>
       <div class="endpoint"><span class="chip get">GET</span><span class="path">/api/v1/admin/stats</span></div>
@@ -333,7 +367,67 @@
       if (r.status === 200) { toast('ok', 'Role updated', `User is now '${role}' — their sessions were signed out`); adminUsers() }
       else explain403('Role changes', r)
     }
-    async function loadAdmins() {
+    /* -- v4.5: rooms management (stats readable by every level, writes need full admin) -- */
+  async function loadRooms() {
+    const r = await api('GET', '/api/v1/admin/rooms')
+    consoleLog('console', 'GET', '/api/v1/admin/rooms', r)
+    if (r.status !== 200) { explain403('/admin/rooms', r); return }
+    const s = r.data?.stats ?? {}
+    document.getElementById('rooms-stats').style.display = ''
+    document.getElementById('rm-total').textContent = s.rooms ?? 0
+    document.getElementById('rm-members').textContent = s.active_members ?? 0
+    document.getElementById('rm-pending').textContent = s.pending_requests ?? 0
+    document.getElementById('rm-closed').textContent = s.closed_rooms ?? 0
+    const rows = Array.isArray(r.data?.rooms) ? r.data.rooms : []
+    renderCards('rooms-grid', rows, [
+      { label: 'name', get: (x) => x.name || '—' },
+      { label: 'members', get: (x) => `${x.members ?? 0}${x.pending ? ` (+${x.pending} pending)` : ''}${x.max_members ? ` / ${x.max_members} max` : ''}` },
+      { label: 'messages', get: (x) => String(x.messages ?? 0) },
+      { label: 'state', get: (x) => x.closed ? 'CLOSED' : (x.invite_enabled ? 'open' : 'invites off'), color: (x) => x.closed ? 'var(--red)' : 'var(--green)' },
+      { label: 'room id', key: 'id', mono: true, copy: true },
+    ])
+  }
+  async function roomAction() {
+    const id = g('rk-room-id')
+    const action = document.getElementById('rk-action').value
+    if (!id) return toast('err', 'No room id', 'Load rooms and copy a room id')
+    const r = await api('POST', `/api/v1/admin/rooms/${id}/${action === 'close' || action === 'reopen' ? 'close' : 'invite'}`, action === 'invites-on' || action === 'invites-off' ? { enabled: action === 'invites-on' } : { closed: action === 'close' })
+    consoleLog('console', 'POST', `/api/v1/admin/rooms/${id}`, r)
+    if (r.status === 200) { toast('ok', 'Room updated', r.data?.note || ''); loadRooms() }
+    else explain403('Room management', r)
+  }
+  async function roomLimit() {
+    const id = g('rk-room-id')
+    const raw = g('rk-limit')
+    if (!id) return toast('err', 'No room id', 'Load rooms and copy a room id')
+    const max = Number(raw || '0')
+    if (!Number.isFinite(max) || max < 0) return toast('err', 'Bad number', 'max members must be a number >= 0')
+    const r = await api('POST', `/api/v1/admin/rooms/${id}/limit`, { max_members: max })
+    consoleLog('console', 'POST', `/api/v1/admin/rooms/${id}/limit`, r)
+    if (r.status === 200) { toast('ok', 'Limit set', `Max ${max || 'unlimited'} members`); loadRooms() }
+    else explain403('Room limits', r)
+  }
+  async function roomKick() {
+    const id = g('rk-room-id')
+    const userId = g('rk-user-id')
+    if (!id || !userId) return toast('err', 'Missing ids', 'Both a room id and a member user id are required')
+    const r = await api('DELETE', `/api/v1/admin/rooms/${id}/members`, { user_id: userId })
+    consoleLog('console', 'DELETE', `/api/v1/admin/rooms/${id}/members`, r)
+    if (r.status === 200) { toast('ok', 'Access revoked', 'The member was removed from the room'); loadRooms() }
+    else if (r.status === 409) toast('err', 'Owner', 'The room owner cannot be removed')
+    else explain403('Kicking members', r)
+  }
+  async function roomApprove() {
+    const id = g('rk-room-id')
+    const userId = g('rk-user-id')
+    if (!id || !userId) return toast('err', 'Missing ids', 'Both a room id and a requesting user id are required')
+    const r = await api('POST', `/api/v1/admin/rooms/${id}/approve/${userId}`, {})
+    consoleLog('console', 'POST', `/api/v1/admin/rooms/${id}/approve/${userId}`, r)
+    if (r.status === 200) { toast('ok', 'Request approved', `${userId} is now a member`); loadRooms() }
+    else if (r.status === 404) toast('err', 'No request', 'That user has no membership row in this room')
+    else explain403('Approving requests', r)
+  }
+  async function loadAdmins() {
       const r = await api('GET', '/api/v1/admin/admins')
       consoleLog('console', 'GET', '/api/v1/admin/admins', r)
       const owners = r.data?.owners || []

@@ -52,6 +52,79 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.5.0] — 2026-12-10 · invites, join approval & admin room controls · 194/194 live
+
+Deploy `3921c51f`. Everything the rooms console was missing to actually
+*run* a community: bugs fixed first, then invites, approvals and admin power.
+
+**The "no such account" bug — fixed and explained.** The response you saw
+(`{"error":"Not Found","path":...}`) was the app's generic catch-all 404: the
+member routes existed locally but had not been deployed yet, so the live
+worker answered with a route-level 404 while the console read it as
+"no such account" and said so. v4.5 ships those routes AND tightens the
+contract: an unknown invite target now answers a *coded*
+`404 user_not_found`, and the UI only shows "no such account" for that code —
+a generic 404 gets the generic message.
+
+**Invite codes + links (owner only):**
+- Every room gets an unguessable `invite_code` at birth. `POST /:id/invite`
+  returns the code + a shareable **invite URL that reuses the SAME rooms.html
+  UI route** (`.../test-ui/rooms.html?invite=<code>&room=<id>`) — no separate
+  page. The lands-in-one-click banner lives on that page.
+- The link base is now **wrangler-configurable**: `ROOMS_UI_BASE` (production
+  UI), `ROOMS_UI_BASE_DEV` (what `wrangler dev` serves — picked when
+  `ENVIRONMENT=development`) and `ROOMS_UI_PATH`. Change them when the console
+  moves to a custom domain later; no code edit.
+- `POST /:id/invite` with `{rotate:true}` mints a new code — the old link dies
+  immediately. `POST /:id/invite/toggle {enabled}` disables codes entirely.
+
+**Join by Room ID is now an approval workflow:**
+- `POST /:id/join` no longer makes you a member — it files a **pending**
+  request (`202 requested`). Pending users get `403 room_not_member` on
+  everything (the suite asserts they can't even post).
+- The owner reviews the queue: `GET /:id/requests` and
+  `POST /:id/requests/:userId/approve`. Admins can force-approve too
+  (`POST /api/v1/admin/rooms/:id/approve/:userId`).
+- Join by **invite code** (`POST /api/v1/rooms/join-by-invite`) stays instant —
+  that's the point of an invite — and respects the member cap + closed state.
+- Memberships carry a `status` (`active`/`pending`); every membership check,
+  count and guard filters on ACTIVE, so a pending row is inert everywhere.
+
+**Member caps + closed rooms:**
+- `max_members` per room (0 = unlimited), enforced at the door with a coded
+  `409 room_full` on invites/approvals. Admin sets it via
+  `POST /api/v1/admin/rooms/:id/limit`.
+- A **closed** room refuses joins, requests, invites and new messages
+  (`403 room_closed`) but still serves history to members.
+
+**Admin rooms dashboard (`GET /api/v1/admin/rooms`):** stats (rooms, active
+members, pending requests, closed rooms) + one row per room with member /
+pending / message counts, invite flag, cap and close state. Stats readable by
+every admin level (like /stats); every mutation needs a full admin and lands
+in the audit trail: close/reopen, limit, invite toggle, force-approve, and
+kick (revoke access) from any room.
+
+**Console:** rooms.html gets the invite-link panel (copy-to-clipboard),
+invite-codes toggle, the pending-requests queue with Approve buttons, Approve/Deny
+buttons on pending rows inside the member list, and the `?invite=` landing
+banner. admin.html gets a full Rooms management card (stats, room cards,
+close/reopen/limit/kick/approve controls).
+
+**The other socket bug — fixed.** The v4.4.0 "socket error" was the page
+building its WebSocket URL from `location.host` (GitHub Pages) instead of
+`Store.base` (your worker), so it dialed the wrong host entirely. It now
+builds from `Store.base` (http→ws, https→wss), checks sign-in AND membership
+before dialing, and reports the real reason ("handshake rejected" vs
+"socket closed later") with the server's code.
+
+**Tests:** section 23 covers invites (owner-only minting, instant join by
+code, bogus-code rejection), the coded 404 for unknown emails, the approval
+workflow (pending can't post, queue visibility is owner-only, approval opens
+the room), caps (`409 room_full`), close/reopen semantics, and the admin
+dashboard + kick + lockout-after-kick. Existing join flows updated to the
+pending semantics. **194/194 live**; SDK smoke 16/16. Test accounts from the
+run were deleted — the DB is back to the 5 real accounts.
+
 ## [4.4.0] — 2026-12-09 · realtime rooms (Durable Objects) + OpenAI streaming · 170/170 live
 
 Deploy `a96f763d`. The two scale plays you picked: the messaging direction

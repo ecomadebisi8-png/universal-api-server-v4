@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.4.0', r.data?.version === '4.4.0', `got ${r.data?.version}`)
+  ok('version is 4.5.0', r.data?.version === '4.5.0', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.4.0', r.status === 200 && spec?.info?.version === '4.4.0', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.5.0', r.status === 200 && spec?.info?.version === '4.5.0', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -566,16 +566,28 @@ async function main() {
   rr = await req('GET', `/api/v1/rooms/${roomId}`, { token: roomToken })
   ok('room info: owner is a member (1)', rr.status === 200 && rr.data?.members === 1, `got ${rr.status} members=${rr.data?.members}`)
 
-  // a second user joins the same room (membership gates everything else)
-  const room2Email = `${RUN}room2@example.com`
-  let rr2 = await req("POST", "/api/v1/auth/register", { body: { email: room2Email, password: 'Room2Pass-123', name: 'room2' } })
-  const room2Token = rr2.data?.access_token
-  rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
-  ok('non-member gets 403 room_not_member', rr2.status === 403 && rr2.data?.code === 'room_not_member', `got ${rr2.status}`)
-  rr2 = await req('POST', `/api/v1/rooms/${roomId}/join`, { token: room2Token, body: {} })
-  ok('join room 200', rr2.status === 200, `got ${rr2.status}`)
-  rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
-  ok('room info now shows 2 members', rr2.status === 200 && rr2.data?.members === 2, `got ${rr2.status} members=${rr2.data?.members}`)
+  // a second user REQUESTS to join (v4.5: pending until the owner approves)
+    const room2Email = `${RUN}room2@example.com`
+    let rr2 = await req('POST', '/api/v1/auth/register', { body: { email: room2Email, password: 'Room2Pass-123', name: 'room2' } })
+    const room2Token = rr2.data?.access_token
+    rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
+    ok('non-member gets 403 room_not_member', rr2.status === 403 && rr2.data?.code === 'room_not_member', `got ${rr2.status}`)
+    rr2 = await req('POST', `/api/v1/rooms/${roomId}/join`, { token: room2Token, body: {} })
+    ok('join by room id is a REQUEST (202 requested)', rr2.status === 202 && rr2.data?.status === 'requested', `got ${rr2.status}`)
+    rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
+    ok('a pending request does NOT open the room (403)', rr2.status === 403 && rr2.data?.code === 'room_not_member', `got ${rr2.status}`)
+    rr2 = await req('POST', `/api/v1/rooms/${roomId}/messages`, { token: room2Token, body: { content: 'should fail' } })
+    ok('a pending user cannot post (403)', rr2.status === 403, `got ${rr2.status}`)
+    r = await req('GET', `/api/v1/rooms/${roomId}/requests`, { token: roomToken })
+    ok('owner sees the pending request in the queue', r.status === 200 && (r.data?.requests ?? []).some((m) => m.email === room2Email), `got ${r.status}`)
+    // approve by the queued user id
+        const queued = (await req('GET', `/api/v1/rooms/${roomId}/requests`, { token: roomToken })).data?.requests?.[0]
+        r = await req('POST', `/api/v1/rooms/${roomId}/requests/${queued.user_id}/approve`, { token: roomToken, body: {} })
+    ok('owner approves the request (200)', r.status === 200 && r.data?.status === 'approved', `got ${r.status}`)
+    rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
+        ok('after approval: room info shows 2 members', rr2.status === 200 && rr2.data?.members === 2, `got ${rr2.status} members=${rr2.data?.members}`)
+        r = await req('GET', `/api/v1/rooms/${roomId}/requests`, { token: room2Token })
+        ok('a non-owner still cannot read the request queue (403 owner_only)', r.status === 403 && r.data?.code === 'owner_only', `got ${r.status} ${r.data?.code ?? ''}`)
 
   // messages: REST post persists + returns the row; history paginates by id
   r = await req('POST', `/api/v1/rooms/${roomId}/messages`, { token: roomToken, body: { content: 'hello from REST' } })
@@ -618,8 +630,67 @@ async function main() {
     rr2 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room2Token })
     ok('after leave: 403 room_not_member again', rr2.status === 403 && rr2.data?.code === 'room_not_member', `got ${rr2.status}`)
 
-  /* -- summary -- */
-  console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
+  /* -- 23. v4.5 invites + join approval + admin room controls -- */
+    console.log('— invites & admin room controls (v4.5)')
+    // invite link (owner only)
+    r = await req('POST', `/api/v1/rooms/${roomId}/invite`, { token: roomToken, body: {} })
+    const inviteCode = r.data?.invite_code
+    ok('owner gets an invite code + UI url', r.status === 200 && !!inviteCode && /rooms\.html\?invite=/.test(r.data?.invite_url ?? ''), `got ${r.status}`)
+    // join by invite code as a THIRD user — instant active member
+    const room3Email = `${RUN}room3@example.com`
+    let r3 = await req('POST', '/api/v1/auth/register', { body: { email: room3Email, password: 'Room3Pass-123', name: 'room3' } })
+    const room3Token = r3.data?.access_token
+    r3 = await req('POST', '/api/v1/rooms/join-by-invite', { token: room3Token, body: { code: inviteCode } })
+    ok('join by invite code: instant member (201)', r3.status === 201 && r3.data?.status === 'joined', `got ${r3.status}`)
+    r = await req('POST', `/api/v1/rooms/${roomId}/invite`, { token: room3Token, body: {} })
+    ok('a non-owner member cannot mint invites (403 owner_only)', r.status === 403 && r.data?.code === 'owner_only', `got ${r.status} ${r.data?.code ?? ''}`)
+    r3 = await req('GET', `/api/v1/rooms/${roomId}/messages`, { token: room3Token })
+    ok('the invite-joined user can read history immediately', r3.status === 200, `got ${r3.status}`)
+    r3 = await req('POST', '/api/v1/rooms/join-by-invite', { token: room3Token, body: { code: 'deadbeefcafe' } })
+    ok('a bogus invite code → 404 invite_invalid', r3.status === 404 && r3.data?.code === 'invite_invalid', `got ${r3.status}`)
+
+    // adding an EXISTING user by email (the bug you hit: it must be a coded 404)
+    r = await req('POST', `/api/v1/rooms/${roomId}/members`, { token: roomToken, body: { email: room3Email } })
+    ok('adding an existing user by email works (201)', r.status === 201, `got ${r.status}`)
+    r = await req('POST', `/api/v1/rooms/${roomId}/members`, { token: roomToken, body: { email: `nobody-${RUN}@example.com` } })
+    ok('unknown email → 404 user_not_found (not the generic 404)', r.status === 404 && r.data?.code === 'user_not_found', `got ${r.status} ${r.data?.code ?? ''}`)
+    r = await req('GET', `/api/v1/rooms/${roomId}/members`, { token: roomToken })
+    ok('member list carries emails + roles', r.status === 200 && (r.data?.members ?? []).every((m) => m.email && m.status), `got ${r.status}`)
+
+    // member limit (admin): owner + room3 = 2 active members, cap at 2, then the
+      // next invite must be rejected — a cap that never bites proves nothing.
+      r = await req('POST', `/api/v1/admin/rooms/${roomId}/limit`, { token: ownerToken, body: { max_members: 2 } })
+      ok('admin sets a member limit (200)', r.status === 200, `got ${r.status}`)
+    const room4Email = `${RUN}room4@example.com`
+    let r4 = await req('POST', '/api/v1/auth/register', { body: { email: room4Email, password: 'Room4Pass-123', name: 'room4' } })
+    r4 = await req('POST', '/api/v1/rooms/join-by-invite', { token: r4.data?.access_token, body: { code: inviteCode } })
+    ok('joiner beyond the cap → 409 room_full', r4.status === 409 && r4.data?.code === 'room_full', `got ${r4.status} ${r4.data?.code ?? ''}`)
+    r = await req('POST', `/api/v1/admin/rooms/${roomId}/limit`, { token: ownerToken, body: { max_members: 0 } })
+    ok('admin clears the limit (unlimited)', r.status === 200, `got ${r.status}`)
+
+    // close the room: writes stop, reads keep working
+    r = await req('POST', `/api/v1/admin/rooms/${roomId}/close`, { token: ownerToken, body: {} })
+    ok('admin closes the room (200)', r.status === 200 && r.data?.status === 'closed', `got ${r.status}`)
+    r = await req('POST', `/api/v1/rooms/${roomId}/messages`, { token: roomToken, body: { content: 'after close' } })
+    ok('a closed room refuses new messages (403 room_closed)', r.status === 403 && r.data?.code === 'room_closed', `got ${r.status}`)
+    r = await req('GET', `/api/v1/rooms/${roomId}/messages`, { token: roomToken })
+    ok('a closed room still serves history (200)', r.status === 200, `got ${r.status}`)
+    r = await req('POST', `/api/v1/admin/rooms/${roomId}/close`, { token: ownerToken, body: { closed: false } })
+    ok('admin reopens the room (200)', r.status === 200 && r.data?.status === 'reopened', `got ${r.status}`)
+
+    // admin rooms dashboard + kick (room3 is the standing member at this point)
+      r = await req('GET', '/api/v1/admin/rooms', { token: ownerToken })
+      ok('admin rooms dashboard returns stats + the room list', r.status === 200 && typeof r.data?.stats?.rooms === 'number' && (r.data?.rooms ?? []).some((x) => x.id === roomId), `got ${r.status}`)
+      r = await req('GET', `/api/v1/rooms/${roomId}/members`, { token: roomToken })
+      const room3Member = (r.data?.members ?? []).find((m) => m.email === room3Email)
+      ok('room3 shows in the member list', !!room3Member, `members: ${(r.data?.members ?? []).map((m) => m.email).join(', ')}`)
+      r = await req('DELETE', `/api/v1/admin/rooms/${roomId}/members`, { token: ownerToken, body: { user_id: room3Member.user_id } })
+      ok('admin kicks a member out of the room (200)', r.status === 200, `got ${r.status}`)
+      r3 = await req('GET', `/api/v1/rooms/${roomId}`, { token: room3Token })
+      ok('the kicked member is locked out again (403)', r3.status === 403, `got ${r3.status}`)
+
+    /* -- summary -- */
+    console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
   if (failures.length) {
     console.log('Failed tests:')
     for (const f of failures) console.log('  - ' + f)

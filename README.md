@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.4.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
+**v4.5.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile, rooms)
@@ -250,11 +250,37 @@ isolate.
 | POST | `/api/v1/rooms` | JWT or API key | `{name}` → `{id, name, ws_url}`; the creator is owner + first member |
 | GET | `/api/v1/rooms/mine` | JWT or API key | the rooms I own or belong to |
 | GET | `/api/v1/rooms/:id` | member | info: room row + member count + live `online` count from the DO |
-| POST | `/api/v1/rooms/:id/join` | JWT or API key | become a member (anyone may join an existing room) |
+| POST | `/api/v1/rooms/:id/join` | JWT or API key | **request** to join by room id — pending until the owner approves (`202 requested`) |
+| POST | `/api/v1/rooms/join-by-invite` | JWT or API key | join instantly with an invite code `{code}` (respects caps + closed rooms) |
 | POST | `/api/v1/rooms/:id/leave` | member | leave; access is revoked immediately (`403 room_not_member` after) |
 | POST | `/api/v1/rooms/:id/messages` | member | `{content}` (4 KB max) → persisted row + live fan-out to every socket |
 | GET | `/api/v1/rooms/:id/messages` | member | history newest-first, cursor pagination `?before_id=N&limit=50` |
 | WS | `/api/v1/rooms/:id/ws` | `?token=<jwt>` | the live socket — browsers can't set headers on an upgrade |
+
+**Invite codes & links (owner):** every room carries an unguessable
+`invite_code`. `POST /:id/invite` returns it plus a shareable URL that reuses
+this same rooms.html UI route (`.../rooms.html?invite=<code>&room=<id>` —
+opening it while signed in shows a one-click "Join this room" banner).
+`{"rotate":true}` mints a new code and kills the old link;
+`POST /:id/invite/toggle {"enabled": false}` disables invite codes entirely.
+The link base is wrangler-configurable for when the console moves:
+`ROOMS_UI_BASE` (production UI), `ROOMS_UI_BASE_DEV` (what `wrangler dev`
+serves, picked when `ENVIRONMENT=development`) and `ROOMS_UI_PATH`.
+
+**Join requests:** joining by room id files a pending request; the owner sees
+the queue at `GET /:id/requests` and approves with
+`POST /:id/requests/:userId/approve`. Pending users are inert everywhere
+(`403 room_not_member`, even on chat).
+
+**Caps & closed rooms:** rooms have `max_members` (0 = unlimited — a next
+joiner past the cap gets `409 room_full`) and a closed flag (no joins,
+requests, invites or new messages, `403 room_closed`; history stays readable).
+
+**Admin control (`/api/v1/admin/rooms`, full admins; stats readable by every
+level):** stats (rooms, active members, pending requests, closed) + a row per
+room with counts, invite flag, cap and close state; close/reopen, set limit,
+toggle invites, force-approve a request, or kick a member out of any room —
+each action lands in the audit trail.
 
 Socket protocol (documented at `GET /api/v1/rooms`): send
 `{"type":"message","content":"hi"}` or `{"type":"typing"}`; receive
@@ -685,7 +711,13 @@ secrets = AES-GCM with a worker secret. Nothing sensitive ships in plaintext.
 - **v4.4** — ✅ realtime rooms on Durable Objects (live socket fanout with
   hibernation, typing, presence, REST + WS, one insert path for both
   protocols) + real OpenAI streaming on `/v1/chat/completions` — 170/170 live
-- **v4.5 (next)** — the professional-API pack: `Idempotency-Key` replay
+- **v4.5** — ✅ rooms run a community: invite codes + links that reuse the
+  same UI route (base configurable via `ROOMS_UI_BASE` /
+  `ROOMS_UI_BASE_DEV` / `ROOMS_UI_PATH`), join-by-room-id as an owner-approved
+  request, member caps (`409 room_full`), closed rooms, admin rooms dashboard
+  (stats/kick/limit/close/force-approve), the WS dials the right host
+  (`Store.base`, not `location.host`) — 194/194 live
+- **v4.6 (next)** — the professional-API pack: `Idempotency-Key` replay
   protection, `X-RateLimit-*` headers on 429s, then Turnstile on auth
   endpoints; after that: real OTP email delivery via Brevo (flip
   `DEV_OTP_ECHO` to false then), `uas-default` LoRA training
@@ -734,8 +766,9 @@ login/reset flows are usable before email delivery lands in v4.4),
 `MAX_LOGIN_ATTEMPTS` (default 5), `LOGIN_LOCKOUT_DURATION_SECONDS` (default
 900 — the lockout length; the error message shows the exact time left, e.g.
 `14m 59s`), `HIBP_CHECK_ENABLED` (`false` disables the breached-password
-check; default on). All are plain `[vars]` in wrangler.toml — change and
-redeploy, no code edit.
+check; default on), `ROOMS_UI_BASE` / `ROOMS_UI_BASE_DEV` / `ROOMS_UI_PATH`
+(the invite-link bases + UI path). All are plain `[vars]` in wrangler.toml —
+change and redeploy, no code edit.
 
 ## 16. Repo map
 
@@ -746,7 +779,7 @@ src/routes/         one file per module (auth, ai, apps, db, events, webhooks…
 src/lib/            jwt, password, db helpers, ai, ai-quota, events, webhooks, webhook-inbox, b2, key-store, rooms, hibp…
 src/durable-objects/ ChatRoom — one Durable Object per room (live sockets, typing, presence)
 src/middleware/     auth (JWT/API-key/RBAC), logging, rate-limit
-tests/              live test suites (test-v4.mjs — 170/170; older suites kept as history) + results files
+tests/              live test suites (test-v4.mjs — 194/194; older suites kept as history) + results files
 examples/           node-usage.mjs + python-usage.py — real usage, end to end
 test-ui/            the browser console (this project's face)
 CHANGELOG.md        newest-first release notes — the detail behind this README

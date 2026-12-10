@@ -430,4 +430,103 @@ admin.post('/users/:id/role', async (c) => {
   })
 })
 
+/* -- v4.5: realtime rooms management --
+   stats are readable by every admin level (like /stats); every mutation
+   needs a full admin (readonly bounces at requireWrite). */
+import {
+  ensureRoomsTables,
+  listAllRoomsWithCounts,
+  removeRoomMember,
+  roomsStats,
+  setMembershipStatus,
+  setRoomClosed,
+  setRoomInviteEnabled,
+  setRoomMaxMembers,
+} from '../lib/rooms'
+
+admin.get('/rooms', async (c) => {
+  await ensureRoomsTables(c.env.DB)
+  const stats = await roomsStats(c.env.DB)
+  const rooms = await listAllRoomsWithCounts(c.env.DB, 200)
+  return c.json({ status: 'ok', stats, rooms, count: rooms.length })
+})
+
+/** Shared guard for room mutations: exists + full admin. */
+async function guardRoom(c: any, id: string): Promise<{ room: any; response: Response | null }> {
+  const denied = requireWrite(c)
+  if (denied) return { room: null, response: denied }
+  const room = (await c.env.DB.prepare(`SELECT id, name, owner_id FROM rooms WHERE id = ?`).bind(id).first()) as any
+  if (!room) return { room: null, response: c.json({ error: 'Room not found', code: 'room_not_found' }, 404) }
+  return { room, response: null }
+}
+
+admin.post('/rooms/:id/close', async (c) => {
+  const guarded = await guardRoom(c, c.req.param('id'))
+  if (guarded.response) return guarded.response
+  const body = await c.req.json().catch(() => ({}))
+  const closed = body?.closed !== false // default true for this action
+  await setRoomClosed(c.env.DB, guarded.room.id, closed)
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'admin.room_closed', target: guarded.room.id, detail: { closed, name: guarded.room.name } })
+  await logRequest(c.env.DB, '/api/v1/admin/rooms/:id/close', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, c.get('user')?.sub)
+  return c.json({
+    status: closed ? 'closed' : 'reopened',
+    id: guarded.room.id,
+    note: closed
+      ? 'Room is closed: no joins, requests, invites or new messages. Members can still read history.'
+      : 'Room is open again.',
+  })
+})
+
+admin.post('/rooms/:id/limit', async (c) => {
+  const guarded = await guardRoom(c, c.req.param('id'))
+  if (guarded.response) return guarded.response
+  const body = await c.req.json().catch(() => ({}))
+  const max = Number(body?.max_members ?? 0)
+  if (!Number.isFinite(max) || max < 0) {
+    return c.json({ error: 'max_members must be a number >= 0 (0 = unlimited)', code: 'invalid_body' }, 400)
+  }
+  await setRoomMaxMembers(c.env.DB, guarded.room.id, max)
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'admin.room_limit', target: guarded.room.id, detail: { max_members: max } })
+  await logRequest(c.env.DB, '/api/v1/admin/rooms/:id/limit', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, c.get('user')?.sub)
+  return c.json({ status: 'limit_set', id: guarded.room.id, max_members: max })
+})
+
+admin.post('/rooms/:id/invite', async (c) => {
+  const guarded = await guardRoom(c, c.req.param('id'))
+  if (guarded.response) return guarded.response
+  const body = await c.req.json().catch(() => ({}))
+  const enabled = body?.enabled !== false
+  await setRoomInviteEnabled(c.env.DB, guarded.room.id, enabled)
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'admin.room_invite_toggle', target: guarded.room.id, detail: { enabled } })
+  await logRequest(c.env.DB, '/api/v1/admin/rooms/:id/invite', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, c.get('user')?.sub)
+  return c.json({ status: enabled ? 'invites_enabled' : 'invites_disabled', id: guarded.room.id, enabled })
+})
+
+/** Force-approve a pending request (admin override). */
+admin.post('/rooms/:id/approve/:userId', async (c) => {
+  const guarded = await guardRoom(c, c.req.param('id'))
+  if (guarded.response) return guarded.response
+  const ok = await setMembershipStatus(c.env.DB, guarded.room.id, c.req.param('userId'), 'active')
+  if (!ok) return c.json({ error: 'No membership row for that user', code: 'request_not_found' }, 404)
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'admin.room_member_approved', target: c.req.param('userId'), detail: { room: guarded.room.id } })
+  await logRequest(c.env.DB, '/api/v1/admin/rooms/:id/approve/:userId', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, c.get('user')?.sub)
+  return c.json({ status: 'approved', room_id: guarded.room.id, user_id: c.req.param('userId') })
+})
+
+/** Kick a member out of any room (revoke access). */
+admin.delete('/rooms/:id/members', async (c) => {
+  const guarded = await guardRoom(c, c.req.param('id'))
+  if (guarded.response) return guarded.response
+  const body = await c.req.json().catch(() => ({}))
+  const userId = String(body?.user_id ?? '')
+  if (!userId) return c.json({ error: 'user_id required', code: 'invalid_body' }, 400)
+  if (userId === guarded.room.owner_id) {
+    return c.json({ error: 'The room owner cannot be removed', code: 'owner_cannot_leave' }, 409)
+  }
+  await removeRoomMember(c.env.DB, guarded.room.id, userId)
+  await writeAudit(c.env.DB, { actorId: c.get('user')?.sub, actorEmail: c.get('user')?.email, action: 'admin.room_member_removed', target: userId, detail: { room: guarded.room.id } })
+  await logRequest(c.env.DB, '/api/v1/admin/rooms/:id/members', 'DELETE', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, c.get('user')?.sub)
+  return c.json({ status: 'removed', room_id: guarded.room.id, user_id: userId })
+})
+
 export default admin
