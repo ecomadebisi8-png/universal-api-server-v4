@@ -40,6 +40,7 @@ import webhooks from './routes/webhooks'
 import rooms from './routes/rooms'
 import { idempotency } from './middleware/idempotency'
 import { pruneIdempotencyKeys } from './lib/idempotency'
+import { turnstileGuard } from './middleware/turnstile'
 // v4.4: the live side of a room (one Durable Object per room id)
 export { ChatRoom } from './durable-objects/ChatRoom'
 
@@ -74,6 +75,11 @@ app.use('*', requestLogMiddleware)
 // environment with REGISTER_LIMIT_HOURLY / FORGOT_LIMIT_HOURLY vars.
 app.use('/api/v1/auth/register', routeLimit('register', 20))
 app.use('/api/v1/auth/forgot', routeLimit('forgot', 10))
+/* v4.7: Turnstile bot shield on the credential endpoints. Inert unless
+   TURNSTILE_SECRET_KEY is set AND TURNSTILE_ENABLED != "false" (ships off). */
+app.use('/api/v1/auth/register', turnstileGuard())
+app.use('/api/v1/auth/login', turnstileGuard())
+app.use('/api/v1/auth/forgot', turnstileGuard())
 /* v4.6: Idempotency-Key replay protection on the write-heavy POST paths.
    No header → the routes behave exactly as before (opt-in). Must be
    registered BEFORE the route mounts below — Hono runs handlers in

@@ -61,6 +61,24 @@ ROOMS_UI_PATH = "/test-ui/rooms.html"
 RATE_LIMIT_HEADERS = "true"
 CURSOR_PAGINATION = "true"
 IDEMPOTENCY_KEYS = "true"
+# v4.7 Turnstile bot shield — SHIPS OFF. To turn it on:
+#   1. create a Turnstile widget in the Cloudflare dashboard (free)
+#   2. wrangler secret put TURNSTILE_SECRET_KEY   (the SITE SECRET)
+#   3. TURNSTILE_ENABLED = "true"   (and redeploy)
+# The site key goes into the browser widget (console UI), not here.
+TURNSTILE_ENABLED = "false"
+# v4.7 Brevo email delivery — SHIPS OFF. To turn it on:
+#   1. free Brevo account, send + verify a sender email
+#   2. wrangler secret put BREVO_API_KEY
+#   3. set BREVO_SENDER_EMAIL below + EMAIL_DELIVERY_ENABLED = "true"
+# When ON: login/reset codes are emailed and NEVER echoed in responses.
+# When OFF: the DEV_OTP_ECHO flow continues, exactly as before.
+EMAIL_DELIVERY_ENABLED = "false"
+# BREVO_SENDER_EMAIL  = "no-reply@yourdomain.com"
+# BREVO_SENDER_NAME   = "Universal API Server"
+# v4.8: mirror room messages onto the event bus (SSE + /sync pull).
+# "false" = rooms are DO-socket only again (pre-v4.8 behaviour).
+ROOMS_EVENTS_ENABLED = "true"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

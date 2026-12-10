@@ -65,6 +65,16 @@ export type Bindings = {
   RATE_LIMIT_HEADERS?: string
   CURSOR_PAGINATION?: string
   IDEMPOTENCY_KEYS?: string
+  /** v4.8: mirror room activity onto the event bus (default on) */
+  ROOMS_EVENTS_ENABLED?: string
+  /** v4.7 Turnstile (off unless the secret is set) */
+  TURNSTILE_ENABLED?: string
+  TURNSTILE_SECRET_KEY?: string
+  /** v4.7 Brevo email delivery (off unless 'true' + key + sender) */
+  EMAIL_DELIVERY_ENABLED?: string
+  BREVO_API_KEY?: string
+  BREVO_SENDER_EMAIL?: string
+  BREVO_SENDER_NAME?: string
 }
 
 export type Variables = {

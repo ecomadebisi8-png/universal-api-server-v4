@@ -47,6 +47,7 @@ import {
 import { publishEvent } from '../lib/events'
 import { createDefaultKeyForUser, getDefaultKeyPlain } from '../lib/default-key'
 import { checkPasswordBreached, hibpEnabled } from '../lib/hibp'
+import { emailDeliveryConfigured, otpEmailHtml, sendEmail, welcomeEmailHtml } from '../lib/email'
 import { assertTokenFresh } from '../middleware/auth'
 import {
   accountDeleteSchema,
@@ -141,6 +142,17 @@ auth.post('/register', async (c) => {
   // v3.4: every account gets its owner-class default API key at signup
   const defaultKey = await createDefaultKeyForUser(c.env.DB, userId, c.env.JWT_SECRET)
   await publishEvent(c.env.DB, userId, 'api_key.created', { key_id: 'default', class: 'owner' })
+
+  // v4.7: the welcome mail (only when Brevo delivery is switched on; the
+  // module no-ops instantly when it isn't, so this costs nothing by default)
+  if (emailDeliveryConfigured(c.env)) {
+    const mail = await sendEmail(c.env, {
+      to: body.email,
+      subject: 'Welcome to Universal API Server',
+      html: welcomeEmailHtml(body.email),
+    })
+    if (!mail.sent) console.warn('[register] welcome mail not sent:', mail.reason)
+  }
 
   await logRequest(c.env.DB, '/api/v1/auth/register', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 201, userId)
 
@@ -438,20 +450,33 @@ auth.post('/send-otp', async (c) => {
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
   await storeOTP(c.env.DB, body.email, codeHash, expiresAt)
 
+  // v4.7: with Brevo delivery ON the code goes to the inbox and is NEVER
+  // echoed. With it OFF (the default) the dev echo stays — same as before.
+  let emailed = false
+  if (emailDeliveryConfigured(c.env)) {
+    const mail = await sendEmail(c.env, {
+      to: body.email,
+      subject: 'Your sign-in code',
+      html: otpEmailHtml(code, 'login'),
+    })
+    emailed = mail.sent
+    if (!mail.sent) console.warn('[send-otp] delivery failed, keeping dev echo:', mail.reason)
+  }
+
   await logRequest(c.env.DB, '/api/v1/auth/send-otp', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200)
 
-  // The code is only echoed in development (explicit opt-in via DEV_OTP_ECHO,
-  // or ENVIRONMENT not 'production'). Production never leaks it in responses.
-  const echoCode = c.env.DEV_OTP_ECHO === 'true' || c.env.ENVIRONMENT !== 'production'
+  const echoCode = !emailed && (c.env.DEV_OTP_ECHO === 'true' || c.env.ENVIRONMENT !== 'production')
 
   return c.json({
     status: 'otp_sent',
     email: body.email,
     ...(echoCode ? { otp_code: code } : {}),
     expires_in: 600,
-    note: echoCode
-      ? 'Dev mode: code echoed in response. Hook up an email provider before production use.'
-      : 'Code delivered out-of-band. It expires in 10 minutes.',
+    note: emailed
+      ? 'Code sent to your inbox. It expires in 10 minutes.'
+      : (echoCode
+          ? 'Dev mode: code echoed in response. Hook up an email provider before production use.'
+          : 'Code delivered out-of-band. It expires in 10 minutes.'),
   })
 })
 
@@ -529,7 +554,19 @@ auth.post('/forgot', async (c) => {
   await storeOTP(c.env.DB, email, codeHash, expiresAt, 'reset')
   await logRequest(c.env.DB, '/api/v1/auth/forgot', 'POST', c.req.header('CF-Connecting-IP') ?? 'unknown', 200, user.id)
 
-  const echoCode = c.env.DEV_OTP_ECHO === 'true' || c.env.ENVIRONMENT !== 'production'
+  // v4.7: real delivery when configured; the dev echo is suppressed then.
+  let emailed = false
+  if (emailDeliveryConfigured(c.env)) {
+    const mail = await sendEmail(c.env, {
+      to: email,
+      subject: 'Your password reset code',
+      html: otpEmailHtml(code, 'reset'),
+    })
+    emailed = mail.sent
+    if (!mail.sent) console.warn('[forgot] delivery failed, keeping dev echo:', mail.reason)
+  }
+
+  const echoCode = !emailed && (c.env.DEV_OTP_ECHO === 'true' || c.env.ENVIRONMENT !== 'production')
   return c.json({
     ...generic,
     ...(echoCode ? { otp_code: code, note: 'Dev mode: code echoed in response. Wire email delivery before production use.' } : {}),

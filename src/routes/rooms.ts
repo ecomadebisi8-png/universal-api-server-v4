@@ -27,6 +27,7 @@ import { hashApiKey } from '../lib/random'
 import { getApiKeyByHash, getTokenVersion } from '../lib/db'
 import { keyAllowsMethod } from '../middleware/auth'
 import { parseJson } from '../lib/request'
+import { publishEvent } from '../lib/events'
 import {
   addRoomMember,
   countRoomMembers,
@@ -432,6 +433,19 @@ app.post('/:id/messages', async (c) => {
     if (!row?.id) throw new Error('do returned no row')
   } catch {
     row = await insertRoomMessage(c.env.DB, guard.room.id, guard.caller.userId, content)
+  }
+  // v4.8: the message also lands on the event bus, so EVERY device of every
+  // member gets it (the /events SSE stream + the offline /sync pull), not
+  // only the members with a live socket open. Global scope (user_id null):
+  // clients filter by room_id. Kill switch: ROOMS_EVENTS_ENABLED=false.
+  if (c.env.ROOMS_EVENTS_ENABLED !== 'false') {
+    await publishEvent(c.env.DB, null, 'room.message', {
+      room_id: guard.room.id,
+      message_id: row.id,
+      user_id: guard.caller.userId,
+      content: row.content,
+      created_at: row.created_at,
+    })
   }
   return c.json({ status: 'sent', message: row }, 201)
 })

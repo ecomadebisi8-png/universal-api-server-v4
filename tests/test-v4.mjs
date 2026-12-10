@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.6.1', r.data?.version === '4.6.1', `got ${r.data?.version}`)
+  ok('version is 4.7.0', r.data?.version === '4.7.0', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.6.1', r.status === 200 && spec?.info?.version === '4.6.1', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.7.0', r.status === 200 && spec?.info?.version === '4.7.0', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -730,7 +730,46 @@ async function main() {
       ri = await req('POST', '/api/v1/db/items', { token: ri.data?.access_token, body: { name: `idempotent ${RUN}` }, headers: { 'Idempotency-Key': idemKey } })
       ok('the same key string from a DIFFERENT user is allowed (per-caller scope)', ri.status === 201 && ri.data?.id !== firstId, `got ${ri.status}`)
 
-      /* -- summary -- */
+    /* -- 25. v4.7/v4.8: Turnstile off, Brevo off, rooms→event-bus mirror -- */
+    console.log('— Turnstile · email delivery · room events (v4.7/v4.8)')
+    // 1. Turnstile ships OFF (TURNSTILE_ENABLED=false, no secret): register
+    //    works with NO token on the wire — the shield is inert until enabled.
+    r = await req('POST', '/api/v1/auth/register', { body: { email: `v47no${RUN}@example.com`, password: 'NoTurnstile-1', name: 'no turnstile' } })
+    ok('register passes with no Turnstile token while the shield is OFF', r.status === 201, `got ${r.status}`)
+
+    // 2. Email delivery ships OFF: send-otp still echoes the code (dev flow
+    //    intact). Fresh address so the 60s resend cooldown can't interfere.
+    r = await req('POST', '/api/v1/auth/send-otp', { body: { email: `v47otp${RUN}@example.com` } })
+    const shippedOtp = r.data?.otp_code
+    ok('send-otp still echoes the dev code while email delivery is OFF', r.status === 200 && typeof shippedOtp === 'string' && shippedOtp.length > 0, `got ${r.status} code=${shippedOtp ?? 'none'}`)
+
+    // 3. forgot echoes too, and stays generic for unknown emails
+    r = await req('POST', '/api/v1/auth/forgot', { body: { email: ownerEmail } })
+    ok('forgot still echoes the reset code while delivery is OFF', r.status === 200 && typeof r.data?.otp_code === 'string', `got ${r.status}`)
+    r = await req('POST', '/api/v1/auth/forgot', { body: { email: `unknown-${RUN}@example.com` } })
+    ok('forgot stays generic for unknown emails', r.status === 200 && !!r.data?.status, `got ${r.status}`)
+
+    // 4. rooms↔event bus: a posted room message appears on the event bus for
+    //    every member's devices (SSE / /sync), not just live sockets
+    rr = await req('POST', '/api/v1/rooms', { token, body: { name: `v47 mirror room ${RUN}` } })
+    const mirrorRoomId = rr.data?.room?.id
+    ok('test room created for the mirror test', rr.status === 201 && !!mirrorRoomId, `got ${rr.status}`)
+    if (mirrorRoomId) {
+      const marker = `mirror-${RUN}`
+      r = await req('POST', `/api/v1/rooms/${mirrorRoomId}/messages`, { token, body: { content: marker } })
+      ok('room message posted (201)', r.status === 201, `got ${r.status}`)
+      const evs = await req('GET', `/api/v1/events/history?limit=500`, { token })
+      const rows = Array.isArray(evs.data?.events) ? evs.data.events : []
+      const parsed = rows.map((e) => { try { return { ...e, p: JSON.parse(e.payload ?? '{}') } } catch { return { ...e, p: {} } } })
+      const mirror = parsed.find((e) => e.type === 'room.message' && e.p?.room_id === mirrorRoomId)
+      ok('the message landed on the event bus as room.message', !!mirror, `events seen: ${rows.length}`)
+      ok('the bus row carries the room id + message content', mirror?.p?.content === marker, JSON.stringify(mirror?.p ?? {}))
+    }
+    // 5. version
+    r = await req('GET', '/')
+    ok('version is 4.7.0', r.data?.version === '4.7.0', `got ${r.data?.version}`)
+
+    /* -- summary -- */
       console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
   if (failures.length) {
     console.log('Failed tests:')

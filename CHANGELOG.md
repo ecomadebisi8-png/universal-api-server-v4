@@ -52,6 +52,48 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.7.0] — 2026-12-10 · Turnstile + Brevo email + rooms→event bus · 216/216 live
+
+**Turnstile bot shield** (SHIPS OFF — needs your keys)
+- New `src/lib/turnstile.ts` + `src/middleware/turnstile.ts`. Mounted on
+  `register`, `login`, `forgot`. The browser widget result travels in
+  `X-Turnstile-Token`; the worker exchanges it with Cloudflare siteverify
+  (5s timeout). Missing header → `400 turnstile_required`; Cloudflare
+  rejection → `403 turnstile_failed` (with the CF error codes); a NETWORK
+  outage fails open and is logged (same house rule as HIBP — a vendor
+  blip must not lock everyone out of login).
+- Inert unless `TURNSTILE_ENABLED != "false"` AND `TURNSTILE_SECRET_KEY`
+  exists. `TURNSTILE_ENABLED = "false"` is the shipped default.
+- Verified live with CF's official test keys: no token → 400, garbage
+  token → 403 `turnstile_failed` (`invalid-input-response`), plus a
+  temporary inside-the-worker probe that proved siteverify is reachable
+  from the worker (then removed).
+
+**Brevo email delivery** (SHIPS OFF — needs your keys)
+- New `src/lib/email.ts`: transactional sends via Brevo's SMTP API
+  (8s timeout, never throws, returns a result the caller logs).
+- When `EMAIL_DELIVERY_ENABLED = "true"` + `BREVO_API_KEY` +
+  `BREVO_SENDER_EMAIL`: register sends a welcome mail, send-otp and
+  forgot email the code and **never echo it** in the response.
+- When OFF (the default): the DEV_OTP_ECHO flow is untouched. If the
+  flag is ON but delivery fails (no key / Brevo down), the route falls
+  back to the dev echo and logs it — a mail outage can never break
+  login or reset. Verified live: flag on + no key → send-otp still 200
+  with the echoed code.
+
+**Rooms ↔ event bus (v4.8 feature, shipped in this release)**
+- A room message now ALSO lands on the event bus (`room.message`,
+  global scope, payload = room id + message id + content). Every
+  device of every member gets it via `/events` SSE and the offline
+  `/sync/changes` pull — not just members with a live socket open.
+- Toggle: `ROOMS_EVENTS_ENABLED = "false"` = back to DO-socket-only.
+  Verified live both ways (off → 0 bus rows for a probe room's message).
+
+**Tests:** 216/216 live (+9 new: shield-off register passes with no
+token, both OTP echoes intact while delivery is off, forgot stays
+generic for unknown emails, room message reaches the bus with its
+payload, version). SDK smoke 16/16.
+
 ## [4.6.1] — 2026-12-10 · pack kill switches + console controls · 207/207 live
 
 Same worker surface as 4.6.0 plus the switches and the UI to exercise them.
