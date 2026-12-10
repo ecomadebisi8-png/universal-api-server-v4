@@ -49,6 +49,18 @@ ROOMS_UI_BASE = "https://ecomadebisi8-png.github.io/universal-api-server-v4"
 ROOMS_UI_BASE_DEV = "http://localhost:8787"
 # The path appended to the base: the rooms console page itself.
 ROOMS_UI_PATH = "/test-ui/rooms.html"
+# v4.6 feature kill switches — each of the professional-API pack items can be
+# turned off without a code change. Defaults are ON. "false" disables:
+#   RATE_LIMIT_HEADERS      — stop sending X-RateLimit-Limit/Remaining/Reset
+#                             (the limiting itself still happens; only the
+#                             informational headers go away)
+#   CURSOR_PAGINATION       — /db/items ignores ?cursor&limit and returns the
+#                             full list again (pre-v4.6 behaviour)
+#   IDEMPOTENCY_KEYS        — the Idempotency-Key header is ignored: POSTs
+#                             behave exactly as they did before v4.6
+RATE_LIMIT_HEADERS = "true"
+CURSOR_PAGINATION = "true"
+IDEMPOTENCY_KEYS = "true"
 # JWT_SECRET is a worker secret: set via `wrangler secret put JWT_SECRET`
 # (never committed to wrangler.toml)
 

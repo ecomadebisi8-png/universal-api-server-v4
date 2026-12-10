@@ -52,6 +52,41 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.6.1] — 2026-12-10 · pack kill switches + console controls · 207/207 live
+
+Same worker surface as 4.6.0 plus the switches and the UI to exercise them.
+
+**Kill switches (wrangler vars, default ON — `"false"` disables each):**
+
+| Var | What "false" does |
+|---|---|
+| `RATE_LIMIT_HEADERS` | stops sending `X-RateLimit-Limit/Remaining/Reset` — the 100/min limiting itself still happens, only the informational headers go away |
+| `CURSOR_PAGINATION` | `/db/items` ignores `?cursor&limit` and returns the full list again (pre-v4.6 behaviour) |
+| `IDEMPOTENCY_KEYS` | the `Idempotency-Key` header is ignored: POSTs behave exactly as they did before v4.6 |
+
+All three verified live with a temporary all-off deploy (no headers; limit=1
+returned the full 11-row list with no `next_cursor`; the same key written
+twice produced two different item ids), then production restored and
+re-verified (headers present; same key replayed).
+
+**Scope fix:** idempotency keys are now scoped per ACCOUNT, not per token —
+a Bearer token's `sub` is resolved inside the middleware (CPU-only JWT
+verify, no D1 read) and API keys are hashed. Before this, scoping by the raw
+Authorization header meant every token refresh (or a fresh login) silently
+broke replay — a retry after re-login created a duplicate write. Proven live:
+the same key written under token A replayed under token B (same item id).
+
+**Console:** `database.html` gains the controls to exercise all three
+features without touching a terminal — an Idempotency-Key field with "New
+key" + "Send again (same key → replay)" buttons (the request that replays is
+labelled right there), and cursor pagination controls ("Load first page" /
+"Load next page" + a live next-cursor readout). Every console page now prints
+the rate-limit trio and the `IDEMPOTENT REPLAY` flag under each request, via
+the shared `api()`/`consoleLog()` helpers in `app.js`.
+
+**Tests:** 207/207 live. (One transient B2 503 from Backblaze appeared
+mid-run and cleared on re-run — upstream, not us.)
+
 ## [4.6.0] — 2026-12-10 · the professional-API pack · 207/207 live
 
 Deploy `70c2dd1d`. The three things every production-grade API eventually

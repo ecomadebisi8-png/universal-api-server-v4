@@ -30,11 +30,13 @@ database.get('/items', async (c) => {
   // A scoped key cannot escape its app — the filter is forced.
   const appId = key?.app_id ?? requested
   // v4.6: opt-in cursor pagination (?cursor=<id>&limit=N). Without any
-  // param the route returns the full list exactly as before — no client
-  // breaks on upgrade.
-  const cursorParam = c.req.query('cursor') ?? c.req.query('before_id')
-  const limitParam = c.req.query('limit')
-  if (cursorParam || limitParam) {
+    // param the route returns the full list exactly as before — no client
+    // breaks on upgrade. Kill switch: CURSOR_PAGINATION=false restores the
+    // pre-v4.6 behaviour (params ignored, always the full list).
+    const paginationOn = c.env.CURSOR_PAGINATION !== 'false'
+    const cursorParam = c.req.query('cursor') ?? c.req.query('before_id')
+    const limitParam = c.req.query('limit')
+    if (paginationOn && (cursorParam || limitParam)) {
     const beforeId = Math.max(0, Number(cursorParam ?? '0') || 0)
     const limit = Math.min(Math.max(Number(limitParam ?? '50') || 50, 1), 100)
     const items = await listItemRowsPage(c.env.DB, appId, beforeId, limit)

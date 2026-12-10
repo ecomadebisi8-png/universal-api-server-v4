@@ -45,12 +45,16 @@ export function rateLimitMiddleware() {
     const resetEpoch = Math.ceil((windowStart + RATE_LIMIT_WINDOW_MS) / 1000)
         const retryAfter = Math.ceil((windowStart + RATE_LIMIT_WINDOW_MS - now) / 1000)
 
-        /** v4.6: expose the standard X-RateLimit-* headers on the way out. */
-        const setHeaders = (remaining: number) => {
-          c.header('X-RateLimit-Limit', String(RATE_LIMIT_MAX))
-          c.header('X-RateLimit-Remaining', String(Math.max(0, remaining)))
-          c.header('X-RateLimit-Reset', String(resetEpoch))
-        }
+        /** v4.6: expose the standard X-RateLimit-* headers on the way out.
+                Kill switch: RATE_LIMIT_HEADERS=false removes them (the limiting
+                itself still happens — only the informational headers go away). */
+            const headersOn = c.env.RATE_LIMIT_HEADERS !== 'false'
+            const setHeaders = (remaining: number) => {
+              if (!headersOn) return
+              c.header('X-RateLimit-Limit', String(RATE_LIMIT_MAX))
+              c.header('X-RateLimit-Remaining', String(Math.max(0, remaining)))
+              c.header('X-RateLimit-Reset', String(resetEpoch))
+            }
 
         // Fast path: normal traffic, memory only, zero D1 writes
         if (mem.count < MEMORY_ESCALATE_AT) {

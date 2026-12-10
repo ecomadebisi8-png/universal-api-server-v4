@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.6.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
+**v4.6.1 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile, rooms)
@@ -769,8 +769,11 @@ login/reset flows are usable before email delivery lands in v4.4),
 900 — the lockout length; the error message shows the exact time left, e.g.
 `14m 59s`), `HIBP_CHECK_ENABLED` (`false` disables the breached-password
 check; default on), `ROOMS_UI_BASE` / `ROOMS_UI_BASE_DEV` / `ROOMS_UI_PATH`
-(the invite-link bases + UI path). All are plain `[vars]` in wrangler.toml —
-change and redeploy, no code edit.
+(the invite-link bases + UI path), and the v4.6 pack switches
+`RATE_LIMIT_HEADERS` / `CURSOR_PAGINATION` / `IDEMPOTENCY_KEYS` (each
+`"false"` turns its feature off — the limiting still happens, only the
+headers stop). All are plain `[vars]` in wrangler.toml — change and
+redeploy, no code edit.
 
 ## 16. Repo map
 

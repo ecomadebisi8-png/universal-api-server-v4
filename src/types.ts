@@ -61,6 +61,10 @@ export type Bindings = {
   ROOMS_UI_BASE?: string
   ROOMS_UI_BASE_DEV?: string
   ROOMS_UI_PATH?: string
+  /** v4.6 kill switches for the professional-API pack (default on) */
+  RATE_LIMIT_HEADERS?: string
+  CURSOR_PAGINATION?: string
+  IDEMPOTENCY_KEYS?: string
 }
 
 export type Variables = {

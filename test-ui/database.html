@@ -19,23 +19,37 @@
 
   <div class="grid two">
     <div class="card">
-      <div class="card-title">✨ Create item</div>
-      <div class="card-desc">POST /api/v1/db/items — non-empty, ≤ 200 chars.</div>
-      <div class="field"><label>Name</label><input class="input" id="it-name" placeholder="my item"></div>
-      <div class="row">
-        <button class="btn primary" onclick="createItem()">Create</button>
-        <button class="btn ghost" onclick="createItem('')">Empty name (400)</button>
-      </div>
-    </div>
+          <div class="card-title">✨ Create item</div>
+          <div class="card-desc">POST /api/v1/db/items — non-empty, ≤ 200 chars. Add an <span class="mono">Idempotency-Key</span> and the server stores the answer for 24h: a retry with the same key + same body comes back as a REPLAY instead of creating a second item.</div>
+          <div class="field"><label>Name</label><input class="input" id="it-name" placeholder="my item"></div>
+          <div class="field"><label>Idempotency-Key (optional)</label>
+            <div class="row">
+              <input class="input" id="it-idem" placeholder="e.g. order-1001" style="flex:2">
+              <button class="btn ghost" style="flex:none" onclick="newIdemKey()">New key</button>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="createItem()">Create</button>
+            <button class="btn ghost" onclick="createItem('')">Empty name (400)</button>
+            <button class="btn" style="flex:none" onclick="replayCreate()">Send again (same key → replay)</button>
+          </div>
+        </div>
 
     <div class="card">
-      <div class="card-title">🔎 Read items</div>
-      <div class="card-desc">GET /api/v1/db/items — newest first · GET /api/v1/db/items/:id — one item.</div>
-      <div class="row">
-        <button class="btn primary" onclick="listItems()">List all</button>
-        <button class="btn ghost" onclick="listNoAuth()">Without auth (401)</button>
-      </div>
-      <div class="record-grid" id="items-grid"><div class="console-empty">// list items to see the cards</div></div>
+          <div class="card-title">🔎 Read items</div>
+          <div class="card-desc">GET /api/v1/db/items — newest first · cursor pages: <span class="mono">?cursor=<id>&limit=N</span>. The cursor is the last id you saw, so pages never shift while you scroll; <span class="mono">next_cursor: null</span> means the end. No params = the full list, as always.</div>
+          <div class="row">
+            <button class="btn primary" onclick="listItems()">List all</button>
+            <button class="btn ghost" onclick="listNoAuth()">Without auth (401)</button>
+          </div>
+          <div class="divider"></div>
+          <div class="row">
+            <input class="input" id="it-limit" value="5" style="max-width:90px" title="page size (1-100)">
+            <button class="btn" style="flex:none" onclick="pageItems()">Load first page</button>
+            <button class="btn" style="flex:none" id="it-next-btn" onclick="nextPage()" disabled>Load next page</button>
+          </div>
+          <div class="hint" id="it-cursor-line">// no page loaded yet</div>
+          <div class="record-grid" id="items-grid"><div class="console-empty">// list items to see the cards</div></div>
       <div class="divider"></div>
       <div class="field"><label>Get by ID</label>
         <div class="row">
@@ -79,21 +93,74 @@
 <script>
   function clearConsole() { document.getElementById('console').innerHTML = '<div class="console-empty">// responses appear here</div>' }
   const g = (id) => (document.getElementById(id)?.value || '').trim()
-  async function createItem(override) {
-    const body = override === '' ? { name: '' } : { name: g('it-name') || 'untitled' }
-    const r = await api('POST', '/api/v1/db/items', body)
-    consoleLog('console', 'POST', '/api/v1/db/items', r)
-  }
-  async function listItems() {
-    const r = await api('GET', '/api/v1/db/items')
-    consoleLog('console', 'GET', '/api/v1/db/items', r)
-    const rows = r.data && (r.data.items || r.data)
-    renderCards('items-grid', Array.isArray(rows) ? rows : [], [
-      { label: 'item id', key: 'id', mono: true, copy: true },
-      { label: 'name', key: 'name' },
-      { label: 'created', get: (i) => fmtTs2(i.created_at) },
-    ])
-  }
+  /* -- v4.6: idempotency + cursor pagination controls -- */
+    let pageCursor = 0            // last seen item id (0 = start)
+    function newIdemKey() {
+      document.getElementById('it-idem').value = 'key-' + Math.random().toString(36).slice(2, 10)
+      toast('ok', 'New key minted', 'Send the create twice with it to see the replay')
+    }
+    async function createItem(override) {
+      const body = override === '' ? { name: '' } : { name: g('it-name') || 'untitled' }
+      const key = g('it-idem')
+      const headers = key ? { 'Idempotency-Key': key } : undefined
+      const r = await api('POST', '/api/v1/db/items', body, { headers })
+      consoleLog('console', 'POST', '/api/v1/db/items' + (key ? ` (key ${key})` : ''), r)
+    }
+    /** Same name + same key on purpose: the answer comes back as a REPLAY. */
+    async function replayCreate() {
+      const name = g('it-name') || 'untitled'
+      const key = g('it-idem')
+      if (!key) return toast('err', 'No key', 'Mint or type an Idempotency-Key first')
+      const r = await api('POST', '/api/v1/db/items', { name }, { headers: { 'Idempotency-Key': key } })
+      consoleLog('console', 'POST', `/api/v1/db/items (replay, key ${key})`, r)
+      if (r.headers && r.headers['idempotent-replay'] === 'true') {
+        toast('ok', 'Replay confirmed', 'The server returned the FIRST write — no second item was created')
+      } else if (r.status === 422) {
+        toast('err', 'Key reuse with a different body', 'Change the key or the name, not the key alone')
+      }
+    }
+    function renderItemCards(rows) {
+      renderCards('items-grid', Array.isArray(rows) ? rows : [], [
+        { label: 'item id', key: 'id', mono: true, copy: true },
+        { label: 'name', key: 'name' },
+        { label: 'created', get: (i) => fmtTs2(i.created_at) },
+      ])
+    }
+    async function listItems() {
+      pageCursor = 0
+      document.getElementById('it-next-btn').disabled = true
+      document.getElementById('it-cursor-line').textContent = '// full list (no pagination params)'
+      const r = await api('GET', '/api/v1/db/items')
+      consoleLog('console', 'GET', '/api/v1/db/items', r)
+      const rows = r.data && (r.data.items || r.data)
+      renderItemCards(rows)
+    }
+    async function pageItems() {
+      const limit = Math.min(Math.max(Number(g('it-limit')) || 5, 1), 100)
+      pageCursor = 0
+      const r = await api('GET', `/api/v1/db/items?limit=${limit}`)
+      consoleLog('console', 'GET', `/api/v1/db/items?limit=${limit}`, r)
+      const rows = r.data?.items ?? []
+      renderItemCards(rows)
+      pageCursor = r.data?.next_cursor ?? null
+      document.getElementById('it-next-btn').disabled = !pageCursor
+      document.getElementById('it-cursor-line').textContent = pageCursor
+        ? `// next cursor: ${pageCursor} — "Load next page" continues from here`
+        : '// last page reached (next_cursor is null)'
+    }
+    async function nextPage() {
+      if (!pageCursor) return
+      const limit = Math.min(Math.max(Number(g('it-limit')) || 5, 1), 100)
+      const r = await api('GET', `/api/v1/db/items?cursor=${pageCursor}&limit=${limit}`)
+      consoleLog('console', 'GET', `/api/v1/db/items?cursor=${pageCursor}&limit=${limit}`, r)
+      const rows = r.data?.items ?? []
+      renderItemCards(rows)
+      pageCursor = r.data?.next_cursor ?? null
+      document.getElementById('it-next-btn').disabled = !pageCursor
+      document.getElementById('it-cursor-line').textContent = pageCursor
+        ? `// next cursor: ${pageCursor} — keep paging`
+        : '// last page reached (next_cursor is null)'
+    }
   /** Short, readable timestamp: 20 Nov 2026, 07:22 */
   function fmtTs2(ts) {
     if (!ts) return '—'

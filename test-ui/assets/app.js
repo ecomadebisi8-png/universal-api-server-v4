@@ -138,7 +138,12 @@ async function api(method, path, body, opts = {}) {
   let data = null
   const text = await res.text()
   try { data = text ? JSON.parse(text) : null } catch { data = text }
-  return { status: res.status, data, ms, raw: text }
+  // v4.6: expose response headers so every console can show the rate-limit
+  // triplet and the idempotent-replay flag. (Named respHeaders: `headers`
+  // already holds the REQUEST headers in this function.)
+  const respHeaders = {}
+  res.headers.forEach((v, k) => { respHeaders[k] = v })
+  return { status: res.status, data, ms, raw: text, headers: respHeaders }
 }
 
 /** Append an entry to a page console element. */
@@ -155,6 +160,24 @@ function consoleLog(elId, method, path, result) {
   const time = new Date().toLocaleTimeString('en-GB', { hour12: false })
   line.innerHTML = `<span class="t-time">${time}</span><span class="status-pill ${cls}">${result.netError ? 'ERR' : result.status}</span><b>${esc(method)}</b> ${esc(path)}<span class="t-ms">${result.ms}ms</span>`
   box.appendChild(line)
+
+  // v4.6: rate-limit headers + the idempotent-replay flag, when present
+  const h = result.headers || {}
+  const rlBits = []
+  if (h['x-ratelimit-remaining'] !== undefined) rlBits.push(`${h['x-ratelimit-remaining']}/${h['x-ratelimit-limit'] ?? '100'} left`)
+  if (h['x-ratelimit-reset']) {
+    const secs = Math.max(0, Number(h['x-ratelimit-reset']) - Math.floor(Date.now() / 1000))
+    rlBits.push(`resets in ${secs}s`)
+  }
+  if (h['idempotent-replay'] === 'true') rlBits.push('IDEMPOTENT REPLAY (no new write)')
+  if (rlBits.length) {
+    const meta = document.createElement('div')
+    meta.style.padding = '0 0 6px 16px'
+    meta.style.fontSize = '11px'
+    meta.style.color = h['idempotent-replay'] === 'true' ? 'var(--cyan)' : 'var(--muted)'
+    meta.textContent = '⏱ ' + rlBits.join(' · ')
+    box.appendChild(meta)
+  }
 
   if (result.data !== null && result.data !== undefined && result.data !== '') {
     const pre = document.createElement('div')

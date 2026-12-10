@@ -25,6 +25,7 @@
    ============================================================ */
 
 import { ensureIdempotencyTable } from '../lib/idempotency'
+import { verifyJWT } from '../lib/jwt'
 
 const TTL_HOURS = 24
 
@@ -35,30 +36,38 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 /**
- * Who is this key scoped to? The credential itself (Authorization /
- * X-API-Key header) — NOT c.get('user'), because app-level middleware
- * runs BEFORE route auth, so the user context isn't set yet here. The
- * header is unique per account (JWT or key), which is exactly the
- * per-caller scope we want: the same literal key from two accounts can
- * never collide, and neither can one user's replay leak to another.
- * (A rotated JWT changes the scope — acceptable, keys guard immediate
- * retries, and the TTL is 24h.)
+ * Who is this key scoped to? We can't use c.get('user') (app-level
+ * middleware runs BEFORE route auth), but scoping by the raw JWT would
+ * break replays every time the client refreshes its 15-minute token. So:
+ *  - a Bearer token → resolve its `sub` (verifyJWT is CPU-only, no D1 read)
+ *  - an API key → the key string itself is stable
+ * The result is a stable per-ACCOUNT scope: the same literal key from two
+ * accounts can never collide, and neither can one user's replay leak to
+ * another — while a plain retry after a token refresh still replays.
  */
-function callerScope(c: any): string {
+async function callerScope(c: any): Promise<string> {
   const auth = c.req.header('Authorization') ?? ''
+  if (auth.startsWith('Bearer ')) {
+    const payload = await verifyJWT(auth.slice(7), c.env.JWT_SECRET, 'access')
+    if (payload?.sub) return `user:${payload.sub}`
+    return `bearer:${await sha256Hex(auth)}` // invalid token: auth will reject it anyway
+  }
   const key = c.req.header('X-API-Key') ?? ''
-  if (auth || key) return `${auth}|${key}`
+  if (key) return `key:${await sha256Hex(key)}`
   return 'anon'
 }
 
 export function idempotency() {
   return async (c: any, next: any) => {
+    // Kill switch: IDEMPOTENCY_KEYS=false → the header is ignored entirely
+    // and every POST behaves exactly as it did before v4.6.
+    if (c.env.IDEMPOTENCY_KEYS === 'false') return next()
     if (c.req.method !== 'POST') return next()
     const key = c.req.header('Idempotency-Key') ?? c.req.header('idempotency-key')
     if (!key || key.length > 200) return next() // no key: the route behaves exactly as before
 
     await ensureIdempotencyTable(c.env.DB)
-    const keyHash = await sha256Hex(`${callerScope(c)}:${key}`)
+    const keyHash = await sha256Hex(`${await callerScope(c)}:${key}`)
 
     // Snapshot the body BEFORE the handler consumes it (the hash proves
     // the replay is the same intent).
@@ -106,7 +115,7 @@ export function idempotency() {
            VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)`
         ).bind(
           keyHash,
-          callerScope(c),
+          await callerScope(c),
           new URL(c.req.url).pathname,
           requestHash,
           status,
