@@ -30,9 +30,17 @@
       </div>
     </div>
 
-    <!-- Login -->
-    <div class="card">
-      <div class="card-title">🔑 Login</div>
+    <!-- Turnstile (v4.7) -->
+        <div class="card">
+          <div class="card-title">🤖 Bot protection</div>
+          <div class="card-desc">Register, login and password reset are shielded by Cloudflare Turnstile. Solve the challenge once below, then those three buttons carry the token automatically; the widget resets itself after every use (tokens are single-use).</div>
+          <div class="field"><label>Prove you are human</label><div id="ts-widget"></div></div>
+          <div class="hint" id="ts-state">// loading the challenge…</div>
+        </div>
+
+        <!-- Login -->
+        <div class="card">
+          <div class="card-title">🔑 Login</div>
             <div class="card-desc">POST /api/v1/auth/login — issues a fresh token pair and a rotated refresh token. Too many wrong passwords locks the email (configurable on the server); the lockout shows a live seconds countdown below and never restarts while you keep trying.</div>
             <div class="field"><label>Email</label><input class="input" id="lg-email" placeholder="you@example.com"></div>
             <div class="field"><label>Password</label><input class="input" id="lg-password" placeholder="your password"></div>
@@ -171,6 +179,34 @@
 
 </div>
 <script src="assets/app.js"></script>
+<!-- Turnstile's api.js is intentionally loaded WITHOUT SRI: Cloudflare ships it as
+     version-managed challenge code and rotates the payload without a version bump,
+     so a fixed hash would break on their side (their docs say not to SRI it). -->
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+<script>
+  /* v4.7: render the Turnstile widget once Cloudflare's script is ready. */
+  window.addEventListener('load', function tryRender(attempt) {
+    attempt = attempt || 0
+    const box = document.getElementById('ts-widget')
+    if (window.turnstile && box) {
+      try {
+        window.turnstile.render('#ts-widget', {
+          sitekey: '0x4AAAAAAGp0OcV_m5gS-6IC',
+          theme: 'auto',
+          callback: function (token) { if (window.tsOnSolved) window.tsOnSolved(token) },
+          'expired-callback': function () { if (window.tsReset) window.tsReset() },
+          'error-callback': function () { const el = document.getElementById('ts-state'); if (el) el.textContent = '// widget error — reload the page' },
+        })
+        document.getElementById('ts-state').textContent = '// solve the challenge to arm register / login / reset'
+      } catch (e) {
+        document.getElementById('ts-state').textContent = '// widget failed to start: ' + (e && e.message ? e.message : 'unknown')
+      }
+      return
+    }
+    if (attempt < 20) setTimeout(function () { tryRender(attempt + 1) }, 250)
+    else { const el = document.getElementById('ts-state'); if (el) el.textContent = '// Turnstile script unavailable — register/login/reset will answer 400 until it loads' }
+  })
+</script>
 <script>
   /* Safe by construction: static placeholder via textContent. */
   function clearConsole() {
@@ -181,14 +217,45 @@
     body.replaceChildren(empty)
   }
   const g = (id) => document.getElementById(id).value.trim()
+  /* -- v4.7: Cloudflare Turnstile -------------------------------------------------
+     The widget renders into #ts-widget and stores its one-time token here.
+     Register / login / forgot attach it as X-Turnstile-Token; every use
+     resets the widget so the next action needs a fresh solve. */
+  const TS_SITE_KEY = '0x4AAAAAAGp0OcV_m5gS-6IC'
+  let tsToken = ''
+  function tsSay(msg, color) {
+    const el = document.getElementById('ts-state')
+    if (el) { el.textContent = msg; el.style.color = color || '' }
+  }
+  window.tsOnSolved = (token) => {
+    tsToken = token
+    tsSay('✅ Solved — the next register / login / reset will carry this token', 'var(--green)')
+  }
+  function tsReset() {
+    tsToken = ''
+    try { if (window.turnstile) window.turnstile.reset() } catch {}
+    tsSay('// token used — solve again for the next request')
+  }
+  /** Headers for a guarded call. Empty object if the challenge is not solved yet. */
+  function tsHeaders() { return tsToken ? { 'X-Turnstile-Token': tsToken } : {} }
+  /** True when the server rejected the token (or never got one). */
+  function tsRejected(r) {
+      return (r.status === 403 && r.data?.code === 'turnstile_failed') || (r.status === 400 && r.data?.code === 'turnstile_required')
+    }
+  function tsRetryToast(r) {
+    tsReset()
+    toast('err', r.data?.code === 'turnstile_required' ? 'Solve the challenge first' : 'Challenge rejected', 'The widget reset — solve it once more and retry')
+  }
 
   async function register() {
-    const body = { email: g('rg-email'), password: g('rg-password') }
-    if (!body.email || !body.password) return toast('err', 'Missing fields', 'Email and password required')
-    const r = await api('POST', '/api/v1/auth/register', body)
-    consoleLog('console', 'POST', '/api/v1/auth/register', r)
-    captureTokens(r.data)
-  }
+      const body = { email: g('rg-email'), password: g('rg-password') }
+      if (!body.email || !body.password) return toast('err', 'Missing fields', 'Email and password required')
+      const r = await api('POST', '/api/v1/auth/register', body, { headers: tsHeaders() })
+      consoleLog('console', 'POST', '/api/v1/auth/register', r)
+      if (tsRejected(r)) return tsRetryToast(r)
+      tsReset()
+      captureTokens(r.data)
+    }
   function prefillLogin() {
     document.getElementById('lg-email').value = g('rg-email')
     document.getElementById('lg-password').value = g('rg-password')
@@ -222,11 +289,13 @@
       lockTimer = setInterval(tick, 1000)
     }
     async function login() {
-      const body = { email: g('lg-email'), password: g('lg-password') }
-      if (!body.email || !body.password) return toast('err', 'Missing fields', 'Email and password required')
-      const r = await api('POST', '/api/v1/auth/login', body)
-      consoleLog('console', 'POST', '/api/v1/auth/login', r)
-      if (r.status === 429 && r.data?.code === 'account_locked') {
+          const body = { email: g('lg-email'), password: g('lg-password') }
+          if (!body.email || !body.password) return toast('err', 'Missing fields', 'Email and password required')
+          const r = await api('POST', '/api/v1/auth/login', body, { headers: tsHeaders() })
+          consoleLog('console', 'POST', '/api/v1/auth/login', r)
+          if (tsRejected(r)) return tsRetryToast(r)
+          tsReset()
+          if (r.status === 429 && r.data?.code === 'account_locked') {
         startLockCountdown(r.data.retry_after_seconds)
         toast('err', 'Account locked', r.data?.error || 'Too many failed attempts')
         return
@@ -307,11 +376,13 @@
 
   /* -- v4.1: password reset -- */
   async function forgot() {
-    const email = g('fr-email') || g('lg-email') || g('ot-email')
-    if (!email) return toast('err', 'Missing email', 'Type the account email first')
-    const r = await api('POST', '/api/v1/auth/forgot', { email })
-    consoleLog('console', 'POST', '/api/v1/auth/forgot', r)
-    if (r.data?.otp_code) {
+      const email = g('fr-email') || g('lg-email') || g('ot-email')
+      if (!email) return toast('err', 'Missing email', 'Type the account email first')
+      const r = await api('POST', '/api/v1/auth/forgot', { email }, { headers: tsHeaders() })
+      consoleLog('console', 'POST', '/api/v1/auth/forgot', r)
+      if (tsRejected(r)) return tsRetryToast(r)
+      tsReset()
+      if (r.data?.otp_code) {
       document.getElementById('fr-code').value = r.data.otp_code
       toast('ok', 'Code echoed (dev mode)', r.data.message || 'Paste it into the reset card')
     } else {

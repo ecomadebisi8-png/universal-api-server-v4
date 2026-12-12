@@ -66,7 +66,7 @@ IDEMPOTENCY_KEYS = "true"
 #   2. wrangler secret put TURNSTILE_SECRET_KEY   (the SITE SECRET)
 #   3. TURNSTILE_ENABLED = "true"   (and redeploy)
 # The site key goes into the browser widget (console UI), not here.
-TURNSTILE_ENABLED = "false"
+TURNSTILE_ENABLED = "true"
 # v4.7 Brevo email delivery — SHIPS OFF. To turn it on:
 #   1. free Brevo account, send + verify a sender email
 #   2. wrangler secret put BREVO_API_KEY
