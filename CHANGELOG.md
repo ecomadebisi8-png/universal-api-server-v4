@@ -52,6 +52,37 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.7.1] — 2026-12-10 · the Turnstile challenge gets its own page · live keys wired
+
+**Standalone challenge page** — `test-ui/turnstile.html`, a dedicated page that
+exists ONLY for the bot check. It is not linked from index.html and not in the
+nav (verified: zero references in either).
+
+**The flow** (what the console now does):
+1. Register / login / forgot on `auth.html` → if no fresh token is waiting, the
+   page remembers the action + the exact fields typed, and redirects to
+   `turnstile.html?next=auth.html`
+2. The challenge page solves the widget, stores the token in localStorage and
+   redirects back to `auth.html?action=<register|login|forgot>`
+3. auth.html refills the same fields and re-runs the action with the token;
+   success starts the session immediately. Nothing the user typed is lost.
+4. Tokens are single-use, so every guarded action makes a fresh hop — and the
+   hop count is capped at 3 with a clear "wait a minute" message, so a bad
+   loop can never trap the user.
+
+**Live keys wired** (both uploaded as worker secrets, never written to disk or
+the repo): `TURNSTILE_SECRET_KEY` set + `TURNSTILE_ENABLED = "true"` →
+live probes answer `400 turnstile_required` without a token and
+`403 turnstile_failed` with a bad one. `BREVO_API_KEY` is set and waiting;
+email delivery stays OFF until Brevo's sender is verified and
+`BREVO_SENDER_EMAIL` + `EMAIL_DELIVERY_ENABLED = "true"` are set.
+
+**Verified live**: console click → the hop lands on the challenge page, and
+the worker's siteverify path answers correctly from inside the worker. The
+widget's own solve + auto-return is a real-browser test (Turnstile silently
+refuses automated/headless browsers — which is the shield working), so that
+last hop is exercised by hand in the console.
+
 ## [4.7.0] — 2026-12-10 · Turnstile + Brevo email + rooms→event bus · 216/216 live
 
 **Turnstile bot shield** (SHIPS OFF — needs your keys)

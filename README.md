@@ -7,7 +7,7 @@
 **v4.7.0 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
-Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile, rooms)
+Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile, rooms). The Turnstile challenge has its own page (`test-ui/turnstile.html`) that is deliberately not in the nav: register/login/forgot redirect there, solve, and come back automatically to finish the action.
 Maintained for Temiloluwa — this file is the single source of truth for the server.
 Updated with every release. Newest details always in [CHANGELOG.md](./CHANGELOG.md).
 
