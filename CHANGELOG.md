@@ -52,6 +52,27 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.7.2] — 2026-12-13 · Brevo email delivery is LIVE
+
+**Delivery on.** `EMAIL_DELIVERY_ENABLED = "true"` + `BREVO_SENDER_EMAIL =
+adebisitemiloluwa8@gmail.com` (verified sender) + the already-set
+`BREVO_API_KEY` secret. `DEV_OTP_ECHO` finally flipped to `"false"`.
+
+**Proven live**: `POST /auth/send-otp` for the owner returned
+`note: "Code sent to your inbox"` with **no** echoed code, and the mail
+arrived in the owner's real inbox within seconds — subject "Your sign-in
+code", body contains the code, landed in INBOX (not spam). From now on
+every login code and reset code is emailed, never echoed; register also
+sends the welcome mail on every signup.
+
+**Suite runner hardened**: `tests/run-suite.sh` now deploys the temp build
+with BOTH `TURNSTILE_ENABLED=false` AND `EMAIL_DELIVERY_ENABLED=false` —
+the 200+ test registrations would otherwise fire real emails at fake
+@example.com addresses and Brevo would hard-bounce them, damaging the
+sender's reputation. Production always restores at the end. The suite keeps
+asserting the echo path (the temp build), and the live-delivery path is
+what you just saw proven by hand.
+
 ## [4.7.1] — 2026-12-10 · the Turnstile challenge gets its own page · live keys wired
 
 **Standalone challenge page** — `test-ui/turnstile.html`, a dedicated page that

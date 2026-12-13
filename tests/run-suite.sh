@@ -13,10 +13,8 @@
 set -e
 cd "$(dirname "$0")/.."
 
-PROD_VARS=$(grep -E '^[A-Z_]+ = "' wrangler.toml | sed 's/ = /:/; s/"//g' | tr '\n' ' ')
-
-echo "==> deploying a TEMP shield-off build for the suite"
-npx wrangler deploy --var TURNSTILE_ENABLED:"false"
+echo "==> deploying a TEMP build for the suite: Turnstile off (bots can't solve it) +\n     email delivery off (fake @example.com addresses would bounce and hurt the\n     Brevo sender reputation). Production ALWAYS ends up restored."
+npx wrangler deploy --var TURNSTILE_ENABLED:"false" --var EMAIL_DELIVERY_ENABLED:"false"
 trap 'echo "==> restoring the production build"; npx wrangler deploy' EXIT
 
 echo "==> running the suite"
