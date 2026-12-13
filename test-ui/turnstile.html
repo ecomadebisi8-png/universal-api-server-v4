@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Verify you are human — Universal API Server v4</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  /* standalone challenge page — deliberately NOT part of the console nav */
+  .ts-wrap { max-width: 460px; margin: 8vh auto 0; }
+  .ts-box { margin: 18px 0; display: flex; justify-content: center; min-height: 65px; }
+  .ts-back { text-align: center; margin-top: 14px; font-size: 13px; }
+  .ts-back a { color: var(--muted-foreground); text-decoration: none; border-bottom: 1px dotted var(--border); }
+  .ts-back a:hover { color: var(--foreground); }
+</style>
+</head>
+<body data-page="turnstile.html">
+<div class="shell">
+  <div class="ts-wrap">
+    <div class="card">
+      <div class="card-title">🤖 Verify you are human</div>
+      <div class="card-desc">
+        Register, login and password reset on this server are protected by Cloudflare Turnstile.
+        Solve the challenge once here and you are sent straight back to the auth page, where the
+        action you started finishes automatically — nothing you typed is lost.
+      </div>
+      <div class="ts-box" id="ts-widget"></div>
+      <div class="hint" id="ts-state" style="text-align:center">// loading the challenge…</div>
+      <div class="ts-back"><a id="ts-back" href="auth.html">← back to the auth page without verifying</a></div>
+    </div>
+  </div>
+</div>
+
+<!-- Turnstile's api.js is intentionally loaded WITHOUT SRI: Cloudflare ships it as
+     version-managed challenge code and rotates the payload without a version bump,
+     so a fixed hash would break on their side (their docs say not to SRI it). -->
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+<script>
+(function () {
+  var TS_SITE_KEY = '0x4AAAAAAGp0OcV_m5gS-6IC'
+  var TOKEN_KEY = 'uas_ts_token'      // one-time token, cleared on first use
+  var params = new URLSearchParams(location.search)
+  var next = params.get('next') || 'auth.html'
+  var back = document.getElementById('ts-back')
+  back.href = next
+
+  function say(msg, color) {
+    var el = document.getElementById('ts-state')
+    el.textContent = msg
+    el.style.color = color || ''
+  }
+
+  window.addEventListener('load', function tryRender(attempt) {
+    attempt = attempt || 0
+    if (window.turnstile) {
+      try {
+        window.turnstile.render('#ts-widget', {
+          sitekey: TS_SITE_KEY,
+          theme: 'auto',
+          callback: function (token) {
+            // stash the token for the auth page to spend (single use, ~5 min life)
+            try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: token, ts: Date.now() })) } catch (e) {}
+            say('✅ Verified — taking you back…', 'var(--green)')
+            setTimeout(function () {
+              // carry the pending action so auth.html resumes exactly what was started
+              var action = ''
+              try { action = JSON.parse(localStorage.getItem('uas_ts_pending') || '{}').action || '' } catch (e) {}
+              var target = next + (action ? (next.indexOf('?') > -1 ? '&' : '?') + 'action=' + action : '')
+              location.replace(target)
+            }, 600)
+          },
+          'expired-callback': function () { say('// that challenge expired — solving again', '') },
+          'error-callback': function () { say('// widget failed — reload this page to retry', 'var(--red, #ef4444)') },
+        })
+        say('// solve the challenge to continue', '')
+      } catch (e) {
+        say('// widget failed to start: ' + (e && e.message ? e.message : 'unknown'), 'var(--red, #ef4444)')
+      }
+      return
+    }
+    if (attempt < 40) setTimeout(function () { tryRender(attempt + 1) }, 250)
+    else say('// Turnstile script unavailable — reload the page', 'var(--red, #ef4444)')
+  })
+})()
+</script>
+</body>
+</html>
