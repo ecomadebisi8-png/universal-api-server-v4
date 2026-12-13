@@ -13,8 +13,8 @@
 set -e
 cd "$(dirname "$0")/.."
 
-echo "==> deploying a TEMP build for the suite: Turnstile off (bots can't solve it) +\n     email delivery off (fake @example.com addresses would bounce and hurt the\n     Brevo sender reputation). Production ALWAYS ends up restored."
-npx wrangler deploy --var TURNSTILE_ENABLED:"false" --var EMAIL_DELIVERY_ENABLED:"false"
+echo "==> deploying a TEMP build for the suite: Turnstile off (bots can't solve it),\n     email delivery off (fake @example.com addresses would bounce and hurt the\n     Brevo sender reputation) + the dev OTP echo back on (the suite reads the\n     codes from responses). Production ALWAYS ends up restored."
+npx wrangler deploy --var TURNSTILE_ENABLED:"false" --var EMAIL_DELIVERY_ENABLED:"false" --var DEV_OTP_ECHO:"true"
 trap 'echo "==> restoring the production build"; npx wrangler deploy' EXIT
 
 echo "==> running the suite"
