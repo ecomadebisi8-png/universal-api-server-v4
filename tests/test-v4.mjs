@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.7.0', r.data?.version === '4.7.0', `got ${r.data?.version}`)
+  ok('version is 4.7.2', r.data?.version === '4.7.2', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.7.0', r.status === 200 && spec?.info?.version === '4.7.0', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.7.2', r.status === 200 && spec?.info?.version === '4.7.2', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -767,7 +767,7 @@ async function main() {
     }
     // 5. version
     r = await req('GET', '/')
-    ok('version is 4.7.0', r.data?.version === '4.7.0', `got ${r.data?.version}`)
+    ok('version is 4.7.2', r.data?.version === '4.7.2', `got ${r.data?.version}`)
 
     /* -- summary -- */
       console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
