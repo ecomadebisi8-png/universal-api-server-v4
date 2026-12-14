@@ -71,7 +71,8 @@
         </div>
         <button class="btn ghost" style="flex:none" onclick="loadModelCatalog()" title="Re-fetch the live model catalog">↻ models</button>
         <button class="btn" style="flex:none" onclick="sendChat()">Send</button>
-        <button class="btn primary" style="flex:none" onclick="sendChatStream()">Send (stream)</button>
+                <button class="btn primary" style="flex:none" onclick="sendChatStream()">Send (stream)</button>
+                <button class="btn ghost" style="flex:none" onclick="sendConvMessage()" title="v4.7.3: the one-call route — POST /conversations/:id/messages">Send via /messages</button>
       </div>
       <div class="small muted" style="margin-top:8px">Stream renders token-by-token; plain waits for the whole reply. The quota card and your chat list keep themselves fresh.</div>
       <div class="chat-out" id="chat-out"><div class="console-empty">// the reply lands here</div></div>
@@ -449,9 +450,34 @@
     }
     else if (r.status === 429) out.textContent = 'Daily quota exceeded — see the quota card above.'
     refreshQuota()
-  }
+      }
 
-  async function sendChatStream() {
+      /** v4.7.3: the one-call route — POST /conversations/:id/messages.
+          Same outcome as Send with a chat selected (both turns persisted), but
+          the server does the persist-then-reply itself: the user turn is saved
+          BEFORE the model answers, so an outage can never swallow it. */
+      async function sendConvMessage() {
+        const text = document.getElementById('chat-msg').value.trim()
+        if (!text) return toast('err', 'Empty', 'Type a message first')
+        if (!convId) return toast('err', 'No chat selected', 'Pick a chat (or New chat) first')
+        const r = await api('POST', `/api/v1/ai/conversations/${convId}/messages`, { content: text })
+        consoleLog('console', 'POST', `/api/v1/ai/conversations/${convId}/messages`, r)
+        const out = document.getElementById('chat-out')
+        if (r.status === 201) {
+          appendToThread('user', text)
+          appendToThread('assistant', String(r.data.reply?.content ?? ''))
+          // esc() encodes the only dynamic value (the model id); the rest is static markup.
+      out.innerHTML = `<div class="small muted">model ${esc(r.data.model ?? '')} · ${r.data.usage?.total_tokens ?? 0} tokens · saved (user turn persisted before the reply)</div>`
+          if (convId) loadConversations()
+        } else if (r.status === 429) {
+          out.textContent = 'Daily quota exceeded — see the quota card above.'
+        } else {
+          out.textContent = r.data?.error ?? 'The message send failed'
+        }
+        refreshQuota()
+      }
+
+      async function sendChatStream() {
     const text = document.getElementById('chat-msg').value.trim()
     if (!text) return toast('err', 'Empty', 'Type a message first')
     const out = document.getElementById('chat-out')
