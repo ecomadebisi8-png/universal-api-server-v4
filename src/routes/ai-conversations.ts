@@ -157,48 +157,59 @@ app.post('/conversations/:id/messages', async (c) => {
   const userRow = await insertMessageRow(c.env.DB, conv.id, userId, 'user', content)
   if (!userRow) return c.json({ error: 'Could not persist the message' }, 500)
 
-  const { memoryPrompt, history } = await buildChatContext(c.env.DB, userId, conv.id)
-  const contextMessages: ChatMessage[] = [
-    ...(memoryPrompt ? [{ role: 'system' as const, content: memoryPrompt }] : []),
-    ...history,
-    { role: 'user', content },
-  ]
+  let payload: Record<string, unknown> | null = null
+  try {
+    // The user turn is ALREADY the newest row in history (we persisted it first,
+    // and the context window takes the newest N) — appending it again would put
+    // two consecutive user turns on the wire, which the model rejects.
+    const { memoryPrompt, history } = await buildChatContext(c.env.DB, userId, conv.id)
+    const contextMessages: ChatMessage[] = [
+      ...(memoryPrompt ? [{ role: 'system' as const, content: memoryPrompt }] : []),
+      ...history,
+    ]
 
-  const result = await runChat(c.env.AI, {
-    messages: contextMessages,
-    model,
-    max_tokens: body?.max_tokens,
-    temperature: body?.temperature,
-  })
-  const reply = extractText(result) ?? ''
-  if (!reply) {
-    return c.json({ status: 'model_empty', message: userRow }, 502)
-  }
-  const usage = extractUsage(result)
-  await recordUsage(c.env.DB, keyId, userId, usage)
-  const assistantRow = await insertMessageRow(c.env.DB, conv.id, userId, 'assistant', reply, model ?? DEFAULT_CHAT_MODEL, usage)
-
-  await publishEvent(c.env.DB, userId, 'ai.message.created', { conversation_id: conv.id, role: 'assistant', via: 'conversations' })
-
-  // Distill durable facts about the user every Nth turn (same cadence as /ai/chat)
-  const turns = await listMessageRows(c.env.DB, conv.id, userId, 1000)
-  const userTurns = turns.filter((m) => m.role === 'user').length
-  if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0) {
-    const recent = turns.slice(-8).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
-    const added = await extractMemories(c.env, userId, conv.id, recent)
-    if (added > 0) {
-      await publishEvent(c.env.DB, userId, 'ai.memory.added', { conversation_id: conv.id, auto: true, count: added })
+    const result = await runChat(c.env.AI, {
+      messages: contextMessages,
+      model,
+      max_tokens: body?.max_tokens,
+      temperature: body?.temperature,
+    })
+    const reply = extractText(result) ?? ''
+    if (!reply) {
+      return c.json({ status: 'model_empty', message: userRow }, 502)
     }
+    const usage = extractUsage(result)
+    await recordUsage(c.env.DB, keyId, userId, usage)
+    const assistantRow = await insertMessageRow(c.env.DB, conv.id, userId, 'assistant', reply, model ?? DEFAULT_CHAT_MODEL, usage)
+
+    await publishEvent(c.env.DB, userId, 'ai.message.created', { conversation_id: conv.id, role: 'assistant', via: 'conversations' })
+
+    // Distill durable facts about the user every Nth turn (same cadence as /ai/chat)
+    const turns = await listMessageRows(c.env.DB, conv.id, userId, 1000)
+    const userTurns = turns.filter((m) => m.role === 'user').length
+    if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0) {
+      const recent = turns.slice(-8).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+      const added = await extractMemories(c.env, userId, conv.id, recent)
+      if (added > 0) {
+        await publishEvent(c.env.DB, userId, 'ai.memory.added', { conversation_id: conv.id, auto: true, count: added })
+      }
+    }
+    payload = {
+      status: 'ok',
+      conversation_id: conv.id,
+      message: userRow,
+      reply: assistantRow,
+      model: model ?? DEFAULT_CHAT_MODEL,
+      usage,
+    }
+  } catch (e) {
+    // The user's turn is already persisted, so a model outage never loses it;
+    // the failure is logged loudly and answered as a clean 500.
+    console.error('[CONV MESSAGE FAIL]', e instanceof Error ? e.stack ?? e.message : String(e))
+    return c.json({ error: 'Internal Server Error', code: 'ai_reply_failed', conversation_id: conv.id }, 500)
   }
 
-  return c.json({
-    status: 'ok',
-    conversation_id: conv.id,
-    message: userRow,
-    reply: assistantRow,
-    model: model ?? DEFAULT_CHAT_MODEL,
-    usage,
-  }, 201)
+  return c.json(payload, 201)
 })
 
 app.patch('/conversations/:id', async (c) => {

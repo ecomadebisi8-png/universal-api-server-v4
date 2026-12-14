@@ -52,6 +52,36 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.7.3] — 2026-12-14 · key in the welcome mail, prettier emails, one-call AI conversations
+
+**Welcome mail carries the default API key.** A new user's welcome mail now
+includes their default (owner-class) key in a highlighted block — the only
+moment it is shown in full — plus what the key can do and a rotate hint.
+**All three transactional templates redesigned**: gradient header bar, dark
+monospace code block, green key block, footer note; inline-styled so they
+survive mainstream clients (verified rendered: balanced DOM, no leaks).
+
+**`POST /api/v1/ai/conversations/:id/messages`** — the one-call way to keep
+chatting. The user's turn is persisted BEFORE the model call (a model outage
+can never swallow what was said), the full history + remembered facts ride
+along as context, the reply is persisted with model + usage, quota is
+enforced exactly like `/ai/chat` (same identity resolution), and the memory
+distiller still runs every Nth turn. `insertMessageRow` now returns the row
+so the endpoint can echo both persisted turns.
+
+**Bug the suite caught, fixed before release**: the route first persisted the
+user turn, then built the context AND appended the same turn again — two
+consecutive user messages, which Workers AI rejects (`Conversation roles
+must alternate…` → 500). Context now comes from history alone. Proven live:
+turn 1 "remember my favourite colour is deep blue" → reply persisted; turn 2
+"what colour did I say I liked?" → "You said that your favourite colour is
+deep blue" (the model genuinely recalls it across turns).
+
+**Tests:** +9 asserts (new section 26): create → send → both turns persisted
+with usage → history grows 2→4 turns → empty content 400 → unknown
+conversation 404 → another user 404 on someone else's thread → rename →
+delete → gone. Suite 223/223 after the fix (was 223/6 with the bug).
+
 ## [4.7.2] — 2026-12-13 · Brevo email delivery is LIVE
 
 **Delivery on.** `EMAIL_DELIVERY_ENABLED = "true"` + `BREVO_SENDER_EMAIL =
