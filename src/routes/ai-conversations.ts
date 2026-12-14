@@ -28,11 +28,15 @@ import {
   getAppRow,
   getConversationRow,
   insertMemoryRow,
+  insertMessageRow,
   listConversationRows,
   listMemoryRows,
   listMessageRows,
   renameConversationRow,
 } from '../lib/db'
+import { DEFAULT_CHAT_MODEL, extractText, extractUsage, runChat, type ChatMessage } from '../lib/ai'
+import { checkQuota, ensureAiUsageTable, recordUsage } from '../lib/ai-quota'
+import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY } from '../lib/ai-memory'
 import { publishEvent } from '../lib/events'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
@@ -103,6 +107,98 @@ app.get('/conversations/:id/messages', async (c) => {
   const limit = Math.min(Math.max(Number(c.req.query('limit') ?? '100') || 100, 1), 500)
   const messages = await listMessageRows(c.env.DB, conv.id, userId, limit)
   return c.json({ status: 'ok', conversation_id: conv.id, messages, count: messages.length })
+})
+
+/* -- Send a message into a conversation: the one-call way to keep chatting --
+   The convenience wrapper around everything /ai/chat does with a
+   conversation_id: the user turn is persisted FIRST (never lost, even if the
+   model call then fails), the whole history + remembered facts ride along as
+   context, the reply is persisted, quota is enforced like any AI call, and
+   the auto memory distiller still runs every Nth turn. */
+app.post('/conversations/:id/messages', async (c) => {
+  if (disabled(c)) return c.json({ error: 'AI memory disabled', enabled: false }, 503)
+  const userId = callerUserId(c)
+  if (!userId) return c.json({ error: 'Sign in or use an account-scoped API key' }, 401)
+  if (!c.env.AI) return c.json({ error: 'Workers AI binding missing on this worker' }, 503)
+
+  const conv = await getConversationRow(c.env.DB, c.req.param('id'), userId)
+  if (!conv) return c.json({ error: 'Conversation not found' }, 404)
+
+  const body = await parseJson<{ content?: string; model?: string; max_tokens?: number; temperature?: number }>(c)
+  const content = (body?.content ?? '').trim()
+  if (!content || content.length > 8000) {
+    return c.json({ error: 'content must be 1–8000 characters' }, 400)
+  }
+  const model = body?.model
+
+  await ensureAuthTablesOnce(c.env.DB)
+  await ensureAiUsageTable(c.env.DB)
+
+  // Same per-key daily budget as /ai/chat — identical identity resolution:
+  // an API key meters under its own id/class, a JWT caller under a personal
+  // bucket (jwt:<user id>), never a shared 'default'.
+  const key = c.get('apiKey')
+  const jwtUser = c.get('user')
+  const keyId = key?.id ?? `jwt:${jwtUser?.sub ?? 'anon'}`
+  const keyClass: 'owner' | 'standard' = key?.key_class === 'owner' ? 'owner' : 'standard'
+  const verdict = await checkQuota(c.env.DB, keyId, keyClass)
+  if (!verdict.ok) {
+    c.header('Retry-After', String(verdict.retry_after_seconds))
+    return c.json({
+      error: 'Daily AI quota exceeded',
+      used_tokens: verdict.used,
+      budget_tokens: verdict.budget,
+      resets_in_seconds: verdict.retry_after_seconds,
+    }, 429)
+  }
+
+  // Persist the user's turn BEFORE calling the model: a failed or slow AI call
+  // must never swallow what the user said.
+  const userRow = await insertMessageRow(c.env.DB, conv.id, userId, 'user', content)
+  if (!userRow) return c.json({ error: 'Could not persist the message' }, 500)
+
+  const { memoryPrompt, history } = await buildChatContext(c.env.DB, userId, conv.id)
+  const contextMessages: ChatMessage[] = [
+    ...(memoryPrompt ? [{ role: 'system' as const, content: memoryPrompt }] : []),
+    ...history,
+    { role: 'user', content },
+  ]
+
+  const result = await runChat(c.env.AI, {
+    messages: contextMessages,
+    model,
+    max_tokens: body?.max_tokens,
+    temperature: body?.temperature,
+  })
+  const reply = extractText(result) ?? ''
+  if (!reply) {
+    return c.json({ status: 'model_empty', message: userRow }, 502)
+  }
+  const usage = extractUsage(result)
+  await recordUsage(c.env.DB, keyId, userId, usage)
+  const assistantRow = await insertMessageRow(c.env.DB, conv.id, userId, 'assistant', reply, model ?? DEFAULT_CHAT_MODEL, usage)
+
+  await publishEvent(c.env.DB, userId, 'ai.message.created', { conversation_id: conv.id, role: 'assistant', via: 'conversations' })
+
+  // Distill durable facts about the user every Nth turn (same cadence as /ai/chat)
+  const turns = await listMessageRows(c.env.DB, conv.id, userId, 1000)
+  const userTurns = turns.filter((m) => m.role === 'user').length
+  if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0) {
+    const recent = turns.slice(-8).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+    const added = await extractMemories(c.env, userId, conv.id, recent)
+    if (added > 0) {
+      await publishEvent(c.env.DB, userId, 'ai.memory.added', { conversation_id: conv.id, auto: true, count: added })
+    }
+  }
+
+  return c.json({
+    status: 'ok',
+    conversation_id: conv.id,
+    message: userRow,
+    reply: assistantRow,
+    model: model ?? DEFAULT_CHAT_MODEL,
+    usage,
+  }, 201)
 })
 
 app.patch('/conversations/:id', async (c) => {

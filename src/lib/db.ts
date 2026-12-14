@@ -812,6 +812,8 @@ export type AiMessageRow = {
   created_at: string
 }
 
+/** Persist one turn and return its row (id, role, content, created_at).
+    The conversation's updated_at rides along so lists sort by activity. */
 export async function insertMessageRow(
   db: D1Database,
   convId: string,
@@ -820,12 +822,13 @@ export async function insertMessageRow(
   content: string,
   model?: string | null,
   tokens?: { prompt_tokens?: number; completion_tokens?: number } | null
-) {
-  await db.prepare(
+): Promise<AiMessageRow | null> {
+  const row = await db.prepare(
     `INSERT INTO ai_messages (conversation_id, user_id, role, content, model, prompt_tokens, completion_tokens)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).bind(convId, userId, role, content, model ?? null, tokens?.prompt_tokens ?? null, tokens?.completion_tokens ?? null).run()
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id, conversation_id, user_id, role, content, model, created_at`
+  ).bind(convId, userId, role, content, model ?? null, tokens?.prompt_tokens ?? null, tokens?.completion_tokens ?? null).first<AiMessageRow>()
   await db.prepare(`UPDATE ai_conversations SET updated_at = datetime('now') WHERE id = ? AND user_id = ?`).bind(convId, userId).run()
+  return row ?? null
 }
 
 export type MemoryRow = {

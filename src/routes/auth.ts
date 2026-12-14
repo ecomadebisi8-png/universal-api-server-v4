@@ -143,13 +143,14 @@ auth.post('/register', async (c) => {
   const defaultKey = await createDefaultKeyForUser(c.env.DB, userId, c.env.JWT_SECRET)
   await publishEvent(c.env.DB, userId, 'api_key.created', { key_id: 'default', class: 'owner' })
 
-  // v4.7: the welcome mail (only when Brevo delivery is switched on; the
-  // module no-ops instantly when it isn't, so this costs nothing by default)
+  // v4.7.3: the welcome mail carries the default API key (the only moment the
+  // full key is ever shown alongside the account), and only fires when Brevo
+  // delivery is switched on — the module no-ops instantly when it isn't.
   if (emailDeliveryConfigured(c.env)) {
     const mail = await sendEmail(c.env, {
       to: body.email,
-      subject: 'Welcome to Universal API Server',
-      html: welcomeEmailHtml(body.email),
+      subject: 'Welcome to Universal API Server — your account is ready',
+      html: welcomeEmailHtml(body.email, defaultKey),
     })
     if (!mail.sent) console.warn('[register] welcome mail not sent:', mail.reason)
   }

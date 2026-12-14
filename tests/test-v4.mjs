@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.7.2', r.data?.version === '4.7.2', `got ${r.data?.version}`)
+  ok('version is 4.7.3', r.data?.version === '4.7.3', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.7.2', r.status === 200 && spec?.info?.version === '4.7.2', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.7.3', r.status === 200 && spec?.info?.version === '4.7.3', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -767,7 +767,50 @@ async function main() {
     }
     // 5. version
     r = await req('GET', '/')
-    ok('version is 4.7.2', r.data?.version === '4.7.2', `got ${r.data?.version}`)
+    ok('version is 4.7.3', r.data?.version === '4.7.3', `got ${r.data?.version}`)
+
+    /* -- 26. v4.7.3: persistent AI conversations, the one-call way -- */
+    console.log('— AI conversations (v4.7.3)')
+    r = await req('POST', '/api/v1/ai/conversations', { token, body: { title: `v47 conv ${RUN}` } })
+    const convId = r.data?.conversation?.id
+    ok('conversation created (201)', r.status === 201 && !!convId, `got ${r.status}`)
+
+    r = await req('POST', `/api/v1/ai/conversations/${convId}/messages`, { token, body: { content: 'Hello, remember that my favourite colour is deep blue.' } })
+    ok('send message → 201', r.status === 201, `got ${r.status} ${JSON.stringify(r.data).slice(0, 120)}`)
+    const userTurn = r.data?.message
+    const aiTurn = r.data?.reply
+    ok('the user turn is persisted (role + content echoed back)', userTurn?.role === 'user' && String(userTurn?.content).includes('deep blue'), `got ${userTurn?.role}`)
+    ok('the assistant reply is persisted with a model + usage', aiTurn?.role === 'assistant' && !!aiTurn?.content && !!r.data?.usage, `model=${aiTurn?.model ?? 'none'}`)
+
+    r = await req('GET', `/api/v1/ai/conversations/${convId}/messages`, { token })
+    const rows = r.data?.messages ?? []
+    ok('history carries both turns', rows.length >= 2 && rows.some((m) => m.role === 'user') && rows.some((m) => m.role === 'assistant'), `got ${rows.length} rows`)
+
+    // a second turn: the history keeps growing and the ids stay distinct
+    r = await req('POST', `/api/v1/ai/conversations/${convId}/messages`, { token, body: { content: 'What did I just tell you my favourite colour was?' } })
+    ok('second turn → 201 with its own persisted rows', r.status === 201 && r.data?.message?.id !== userTurn?.id, `got ${r.status}`)
+    r = await req('GET', `/api/v1/ai/conversations/${convId}/messages`, { token })
+    ok('history now carries 4 turns', (r.data?.messages ?? []).length >= 4, `got ${(r.data?.messages ?? []).length} rows`)
+
+    // guards
+    r = await req('POST', `/api/v1/ai/conversations/${convId}/messages`, { token, body: { content: '' } })
+    ok('empty content → 400', r.status === 400, `got ${r.status}`)
+    r = await req('POST', '/api/v1/ai/conversations/nonexistent-id/messages', { token, body: { content: 'hi' } })
+    ok('unknown conversation → 404', r.status === 404, `got ${r.status}`)
+    // another user cannot read or write this conversation
+    const convOther = `v47other${RUN}@example.com`
+    let rc = await req('POST', '/api/v1/auth/register', { body: { email: convOther, password: 'ConvOther-123', name: 'other' } })
+    const otherToken = rc.data?.access_token
+    r = await req('POST', `/api/v1/ai/conversations/${convId}/messages`, { token: otherToken, body: { content: 'let me in' } })
+    ok('a different user gets 404 on someone else’s conversation', r.status === 404, `got ${r.status}`)
+
+    // rename + delete
+    r = await req('PATCH', `/api/v1/ai/conversations/${convId}`, { token, body: { title: 'renamed chat' } })
+    ok('rename → 200', r.status === 200 && r.data?.title === 'renamed chat', `got ${r.status}`)
+    r = await req('DELETE', `/api/v1/ai/conversations/${convId}`, { token })
+    ok('delete → 200', r.status === 200, `got ${r.status}`)
+    r = await req('GET', `/api/v1/ai/conversations/${convId}`, { token })
+    ok('deleted conversation is gone (404)', r.status === 404, `got ${r.status}`)
 
     /* -- summary -- */
       console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
