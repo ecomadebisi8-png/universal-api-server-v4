@@ -29,6 +29,7 @@ import {
   type ChatMessage,
 } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, getDailyUsage, recordUsage } from '../lib/ai-quota'
+import { agentHandler } from './ai-agent'
 import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY } from '../lib/ai-memory'
 import { getConversationRow, insertMessageRow, listMessageRows } from '../lib/db'
 import { publishEvent } from '../lib/events'
@@ -106,6 +107,13 @@ app.get('/quota', async (c) => {
 /* -- Chat -- */
 app.post('/chat', async (c) => {
   if (!c.env.AI) return aiMissing(c)
+  // v4.8.1: agent mode. A normal chat that may use tools: {agent:true}
+  // delegates to the agent core (which persists into conversation_id when
+  // one is sent). Gated by AI_CHAT_TOOLS_ENABLED — off = plain chat only.
+  const peek = await c.req.json().catch(() => null)
+  if (peek?.agent === true && c.env.AI_CHAT_TOOLS_ENABLED !== 'false') {
+    return agentHandler(c)
+  }
   const who = caller(c)
   await ensureAiUsageTable(c.env.DB)
 

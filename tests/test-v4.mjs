@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.8.0', r.data?.version === '4.8.0', `got ${r.data?.version}`)
+  ok('version is 4.8.1', r.data?.version === '4.8.1', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.8.0', r.status === 200 && spec?.info?.version === '4.8.0', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.8.1', r.status === 200 && spec?.info?.version === '4.8.1', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -796,7 +796,7 @@ async function main() {
     }
     // 5. version
     r = await req('GET', '/')
-    ok('version is 4.8.0', r.data?.version === '4.8.0', `got ${r.data?.version}`)
+    ok('version is 4.8.1', r.data?.version === '4.8.1', `got ${r.data?.version}`)
 
     /* -- 26. v4.7.3: persistent AI conversations, the one-call way -- */
     console.log('— AI conversations (v4.7.3)')
@@ -899,6 +899,22 @@ async function main() {
     ok('empty agent request → 400', r.status === 400, `got ${r.status}`)
     r = await req('POST', '/api/v1/ai/agent', { body: { content: 'hello' } })
     ok('agent without auth → 401', r.status === 401, `got ${r.status}`)
+
+    /* -- 28. v4.8.1: the deterministic agent router + agent-mode chat -- */
+    console.log('— agent router + chat agent mode (v4.8.1)')
+    // a clear intent must be answered from REAL tool data, one step, no meta-talk
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: 'what is my ai quota today' } })
+    ok('routed quota intent: exactly one tool step', (r.data?.tool_steps ?? []).length === 1 && r.data.tool_steps[0].tool === 'get_ai_quota', JSON.stringify(r.data?.tool_steps))
+    ok('the quota answer carries the real numbers', /\d/.test(String(r.data?.reply ?? '')) && !/tool has returned|JSON object/i.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 80))
+
+    // create with no name: the KEY MUST be in the reply (it is shown once)
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: 'can you create an api key' } })
+    ok('routed create intent: the key lands in the reply', (r.data?.tool_steps ?? []).some((s) => s.tool === 'create_api_key') && String(r.data?.reply ?? '').includes('sk_') && /save it now/i.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 90))
+
+    // agent mode through a normal chat ({agent:true}, gated by AI_CHAT_TOOLS_ENABLED)
+    r = await req('POST', '/api/v1/ai/chat', { apiKey: agentDefaultKey, body: { agent: true, messages: [{ role: 'user', content: 'list my api keys' }] } })
+    ok('a normal chat in agent mode runs tools', (r.data?.tool_steps ?? []).some((s) => s.tool === 'list_api_keys'), JSON.stringify(r.data?.tool_steps))
+    ok('the agent-mode answer carries the real key list', /key/i.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 80))
 
     /* -- summary -- */
       console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)

@@ -77,6 +77,10 @@ export type Bindings = {
   BREVO_SENDER_NAME?: string
   /** v4.8 AI tool-calling switches */
   AI_TOOLS_ENABLED?: string
+  /** v4.8.1: let a normal /ai/chat run the agent core ({agent:true}) */
+  AI_CHAT_TOOLS_ENABLED?: string
+  /** v4.8.1: admins never hit an AI quota wall */
+  AI_QUOTA_ADMIN_UNLIMITED?: string
   AI_AGENT_MAX_STEPS?: string
   AI_TOOL_KEYS_ENABLED?: string
   AI_TOOL_DATA_ENABLED?: string

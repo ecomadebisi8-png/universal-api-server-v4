@@ -63,8 +63,16 @@
       <div class="resume-banner" id="resume-banner" style="display:none"></div>
       <div class="chat-thread" id="chat-thread"><div class="console-empty">// select a chat to see its history, then send a message</div></div>
       <label class="field-label" for="chat-msg">Message</label>
-      <textarea id="chat-msg" rows="3" placeholder="hey uas, who are you?"></textarea>
-      <div class="row" style="margin-top:10px;align-items:flex-end">
+            <textarea id="chat-msg" rows="3" placeholder="hey uas, who are you? · what is my ai quota · create an api key named invoices"></textarea>
+            <div class="row" style="margin-top:6px;align-items:center">
+              <label class="hint" style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" id="agent-mode" onchange="toggleAgentMode(this.checked)">
+                Agent mode — this chat can use tools (keys, apps, quota)
+              </label>
+              <span class="grow"></span>
+              <span class="hint" id="agent-mode-hint"></span>
+            </div>
+            <div class="row" style="margin-top:10px;align-items:flex-end">
         <div style="flex:2;min-width:220px">
           <label class="field-label" for="chat-model">Model</label>
           <select id="chat-model"><option value="">server default (uas-default)</option></select>
@@ -374,10 +382,17 @@
     /** Reopen the chat you were last in (survives reloads, follows the account). */
     async function restoreLastConversation() {
       const id = Store.convId
-      if (!id) return
-      const conv = conversations.find((c) => c.id === id) ?? { id, title: Store.convTitle || 'chat' }
-      selectConversation(conv)
-    }
+            if (!id) return
+            const conv = conversations.find((c) => c.id === id) ?? { id, title: Store.convTitle || 'chat' }
+            selectConversation(conv)
+          }
+
+          // v4.8.1: restore the agent-mode toggle (streaming stays plain — the agent
+          // answers non-streamed, so the stream button falls back to agent mode)
+          if (Store.agentMode) {
+            const box = document.getElementById('agent-mode')
+            if (box) { box.checked = true; toggleAgentMode(true) }
+          }
 
   function renderThread(messages) {
       const el = document.getElementById('chat-thread')
@@ -458,21 +473,73 @@
     return body
   }
 
-  async function sendChat() {
-    const text = document.getElementById('chat-msg').value.trim()
-    if (!text) return toast('err', 'Empty', 'Type a message first')
-    const r = await api('POST', '/api/v1/ai/chat', chatBody())
-    consoleLog('console', 'POST', '/api/v1/ai/chat', r)
-    const out = document.getElementById('chat-out')
-    if (r.status === 200) {
-      if (convId) { appendToThread('user', text); appendToThread('assistant', String(r.data.response ?? '')) }
-      // esc() encodes &<>"' — content is untrusted server output, so escape it
-      out.innerHTML = `<div class="small muted">model ${esc(r.data.model)} · ${r.data.usage.total_tokens} tokens${convId ? ' · saved' : ''}</div>` + esc(r.data.response)
-      if (convId) loadConversations()
+  /* v4.8.1: agent mode for the normal chat. When on, Send posts {agent:true}
+       (the server runs the tool-capable core, gated by AI_CHAT_TOOLS_ENABLED)
+       and the answers come back composed from the REAL tool values. */
+    function agentModeOn() { return document.getElementById('agent-mode')?.checked === true }
+
+    function toggleAgentMode(on) {
+      Store.agentMode = !!on
+      document.getElementById('agent-mode-hint').textContent = on
+        ? 'tools live — ask for your quota, keys, apps or say "create a key named x"'
+        : ''
+      if (on) toast('ok', 'Agent mode on', 'This chat can now use tools')
     }
-    else if (r.status === 429) out.textContent = 'Daily quota exceeded — see the quota card above.'
-    refreshQuota()
+
+    /** A stale conversation id (deleted elsewhere) must not wedge the chat. */
+    function dropStaleConversation(r) {
+      if (r.status === 404 && String(r.data?.error ?? '').includes('Conversation')) {
+        convId = null
+        Store.convId = ''
+        Store.convTitle = ''
+        document.getElementById('conv-indicator').textContent = '— no chat selected (stateless)'
+        const aind = document.getElementById('agent-conv-indicator')
+        if (aind) aind.textContent = '— no chat selected (standalone)'
+        document.getElementById('resume-banner').style.display = 'none'
+        toast('err', 'That chat no longer exists', 'Started a fresh stateless chat instead')
+        return true
       }
+      return false
+    }
+
+    function chatAgentBody() {
+      const body = chatBody()
+      body.agent = true
+      return body
+    }
+
+    async function sendChat() {
+      const text = document.getElementById('chat-msg').value.trim()
+      if (!text) return toast('err', 'Empty', 'Type a message first')
+      const out = document.getElementById('chat-out')
+
+      if (agentModeOn()) {
+        const r = await api('POST', '/api/v1/ai/chat', chatAgentBody())
+        consoleLog('console', 'POST', '/api/v1/ai/chat', r)
+        if (dropStaleConversation(r)) { await sendChat(); return }
+        const steps = r.data?.tool_steps ?? []
+        if (r.status === 200) {
+          if (convId) { appendToThread('user', text); appendToThread('assistant', String(r.data.reply ?? '')) }
+          const stepLines = steps.map((s) => `⚙ ${s.tool} → ${s.ok ? 'ok' : 'failed'} — ${s.summary}`).join('\n')
+          out.textContent = (stepLines ? stepLines + '\n\n' : '') + String(r.data.reply ?? '(no reply)')
+          if (convId) loadConversations()
+        } else if (r.status === 429) out.textContent = 'Daily quota exceeded — see the quota card above.'
+        else out.textContent = r.data?.error ?? 'The agent call failed'
+        refreshQuota()
+        return
+      }
+
+      const r = await api('POST', '/api/v1/ai/chat', chatBody())
+      consoleLog('console', 'POST', '/api/v1/ai/chat', r)
+      if (r.status === 200) {
+        if (convId) { appendToThread('user', text); appendToThread('assistant', String(r.data.response ?? '')) }
+        // esc() encodes &<>"' — content is untrusted server output, so escape it
+        out.innerHTML = `<div class="small muted">model ${esc(r.data.model)} · ${r.data.usage.total_tokens} tokens${convId ? ' · saved' : ''}</div>` + esc(r.data.response)
+        if (convId) loadConversations()
+      }
+      else if (r.status === 429) out.textContent = 'Daily quota exceeded — see the quota card above.'
+      refreshQuota()
+    }
 
       /** v4.7.3: the one-call route — POST /conversations/:id/messages.
           Same outcome as Send with a chat selected (both turns persisted), but
@@ -500,10 +567,12 @@
       }
 
       async function sendChatStream() {
-    const text = document.getElementById('chat-msg').value.trim()
-    if (!text) return toast('err', 'Empty', 'Type a message first')
-    const out = document.getElementById('chat-out')
-    out.textContent = ''
+          const text = document.getElementById('chat-msg').value.trim()
+          if (!text) return toast('err', 'Empty', 'Type a message first')
+          // agent mode is non-streamed by nature (tools run first) — reuse sendChat
+          if (agentModeOn()) return sendChat()
+          const out = document.getElementById('chat-out')
+          out.textContent = ''
     const streamed = convId ? appendToThread('user', text) : null
     const bubble = streamed ? appendToThread('assistant', '') : null
     try {

@@ -27,15 +27,39 @@
    ============================================================ */
 
 import { Hono } from 'hono'
+import type { D1Database } from '@cloudflare/workers-types'
 import type { Bindings, Variables } from '../types'
 import { authOrApiKey } from '../middleware/auth'
 import { parseJson } from '../lib/request'
 import { DEFAULT_CHAT_MODEL, extractText, extractUsage, isKnownChatModel, runChat, type ChatMessage } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, recordUsage } from '../lib/ai-quota'
 import { buildChatContext } from '../lib/ai-memory'
-import { enabledTools, executeTool, TOOL_CATALOG, type ToolContext } from '../lib/ai-tools'
-import { getConversationRow, insertMessageRow, ensureAuthTablesOnce } from '../lib/db'
+import { enabledTools, executeTool, TOOL_CATALOG, routeIntent, looksMeta, composeAnswer, type ToolContext } from '../lib/ai-tools'
+import { getConversationRow, insertMessageRow, ensureAuthTablesOnce, getUserById } from '../lib/db'
 import { publishEvent } from '../lib/events'
+
+/** v4.8.1: admins (owner-class admins and the ADMIN_EMAILS owners) never
+    hit an AI quota wall. The user's email comes from the JWT when present,
+    else a lookup by user id; the admins table grants count too. */
+async function quotaExempt(db: D1Database, userId: string, jwtEmail?: string, adminEmails?: string): Promise<boolean> {
+  const owners = String(adminEmails ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+  if (jwtEmail && owners.includes(jwtEmail.toLowerCase())) return true
+  let email = jwtEmail ?? ''
+  if (!email && userId) {
+    const u = await getUserById(db, userId)
+    email = (u?.email ?? '').toLowerCase()
+  }
+  if (email && owners.includes(email)) return true
+  if (!email || !userId) return false
+  try {
+    const row = await db.prepare(`SELECT 1 FROM admins WHERE email = ? AND (revoked_at IS NULL OR revoked_at = '') LIMIT 1`).bind(email).first()
+    return !!row
+  } catch {
+    // table not bootstrapped yet (or a transient D1 error): NOT exempt —
+    // the caller simply falls through to the normal quota check.
+    return false
+  }
+}
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
 
@@ -117,7 +141,9 @@ app.post('/agent', async (c) => {
   }
 })
 
-async function agentHandler(c: any) {
+/** The agent core, also reachable from /ai/chat with { agent: true } so a
+    normal chat can use tools (gated by AI_CHAT_TOOLS_ENABLED). */
+export async function agentHandler(c: any) {
   if ((c.env as any).AI_TOOLS_ENABLED === 'false') {
     return c.json({ error: 'AI tools are disabled on this server', enabled: false }, 503)
   }
@@ -142,10 +168,15 @@ async function agentHandler(c: any) {
   // identity for quota: identical resolution to /ai/chat
   const keyId = key?.id ?? `jwt:${user?.sub ?? 'anon'}`
   const keyClass: 'owner' | 'standard' = key?.key_class === 'owner' ? 'owner' : 'standard'
-  const verdict = await checkQuota(c.env.DB, keyId, keyClass)
-  if (!verdict.ok) {
-    c.header('Retry-After', String(verdict.retry_after_seconds))
-    return c.json({ error: 'Daily AI quota exceeded', used_tokens: verdict.used, budget_tokens: verdict.budget, resets_in_seconds: verdict.retry_after_seconds }, 429)
+  // v4.8.1: admins are exempt from AI quotas (AI_QUOTA_ADMIN_UNLIMITED=false to disable)
+  const adminUnlimited = (c.env as any).AI_QUOTA_ADMIN_UNLIMITED !== 'false'
+  const exempt = adminUnlimited ? await quotaExempt(c.env.DB, userId, user?.email, (c.env as any).ADMIN_EMAILS) : false
+  if (!exempt) {
+    const verdict = await checkQuota(c.env.DB, keyId, keyClass)
+    if (!verdict.ok) {
+      c.header('Retry-After', String(verdict.retry_after_seconds))
+      return c.json({ error: 'Daily AI quota exceeded', used_tokens: verdict.used, budget_tokens: verdict.budget, resets_in_seconds: verdict.retry_after_seconds }, 429)
+    }
   }
 
   // the caller's words: an explicit content string or a messages array
@@ -184,14 +215,39 @@ async function agentHandler(c: any) {
   }
 
   const toolCtx: ToolContext = { env: c.env as any, userId, keyId, keyClass }
-  const steps: Array<{ tool: string; args: unknown; ok: boolean; summary: string }> = []
+  const steps: Array<{ tool: string; args: unknown; ok: boolean; summary: string; content?: string }> = []
   const cap = Math.min(Number(body?.max_steps ?? maxSteps(c.env)) || maxSteps(c.env), maxSteps(c.env))
 
   let finalText = ''
   const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
   const agentModel = body?.model && isKnownChatModel(body.model) ? body.model : DEFAULT_CHAT_MODEL
 
-  for (let step = 0; step < cap; step++) {
+  /** Run a tool and record it. */
+  async function runTool(name: string, args: Record<string, unknown>) {
+    const outcome = await executeTool(name, args, toolCtx)
+    steps.push({ tool: name, args, ok: outcome.ok, summary: outcome.summary, content: outcome.content })
+    if (conversationId) {
+      await insertMessageRow(c.env.DB, conversationId, userId, 'system', `[tool] ${name} → ${outcome.summary}`)
+    }
+    return outcome
+  }
+
+  // Step 1: the deterministic router — obvious phrasings never touch the model
+  const routed = routeIntent(lastUserText || String(body?.content ?? ''))
+  if (routed) {
+    await runTool(routed.name, routed.args)
+  }
+
+  // Step 2: the model loop for everything the router didn't settle
+  let metaRetries = 0
+  const routerHandled = !!routed
+  for (let step = steps.length > 0 ? 1 : 0; step < cap; step++) {
+    // when the deterministic router already did the job, the model only
+    // needs to phrase the answer — never to repeat the same read tool
+    const alreadyRan = (name: string) => steps.some((s) => s.tool === name)
+    if (routerHandled && steps.length > 0) {
+      break
+    }
     const result = await runChat(c.env.AI, { messages: wire, model: agentModel, max_tokens: 1024, temperature: 0.3 })
     const usage = extractUsage(result)
     usageTotal.prompt_tokens += usage.prompt_tokens
@@ -200,41 +256,49 @@ async function agentHandler(c: any) {
 
     const text = (extractText(result) ?? '').trim()
     const request = parseToolRequest(text)
-    if (!request) {
-      finalText = text
+    if (request && alreadyRan(request.name) && !request.args?.name) {
+      // duplicate of a read the router already ran — stop, compose the answer
       break
     }
-    const outcome = await executeTool(request.name, request.args, toolCtx)
-    steps.push({ tool: request.name, args: request.args, ok: outcome.ok, summary: outcome.summary })
-    // the model's turn and the tool result both go back on the wire
-    wire.push({ role: 'assistant', content: text })
-    wire.push({ role: 'system', content: `[tool ${request.name} ${outcome.ok ? 'ok' : 'error'}] ${outcome.content}` })
-    if (conversationId) {
-      await insertMessageRow(c.env.DB, conversationId, userId, 'system', `[tool] ${request.name} → ${outcome.summary}`)
+    if (request) {
+      const outcome = await runTool(request.name, request.args)
+      wire.push({ role: 'assistant', content: text })
+      wire.push({ role: 'system', content: `[tool ${request.name} ${outcome.ok ? 'ok' : 'error'}] ${outcome.content}` })
+      continue
     }
+    // The model described tools instead of using them: sharpen once, then give
+    // up on it — the deterministic router/composer covers the real work anyway.
+    if (looksMeta(text) && metaRetries < 1 && steps.length === 0) {
+      metaRetries += 1
+      wire.push({ role: 'system', content: 'Do not explain tools. If you need one, output ONLY its JSON line. If you already have the answer, give the answer in plain words.' })
+      continue
+    }
+    finalText = text
+    break
   }
 
-  // The model sometimes goes quiet right after a tool result (its template
-  // treats the [tool ...] turn as the end). Ask once more for the plain
-  // answer; if it is still quiet, hand back the last tool result itself so
-  // the caller never gets an empty reply after real work happened.
-  if (!finalText && steps.length) {
-    const ask: ChatMessage[] = [
-      ...wire,
-      { role: 'system', content: 'The tool results are above. Give the user the final answer now, in plain language, no JSON.' },
-    ]
+  // The final answer is built from the REAL tool data first: a small model's
+  // paraphrase ("the tool has returned a JSON object…") hides the actual
+  // numbers and even the key it just created. Only when no tool ran (pure
+  // chat) does the model's own answer stand, and only when it isn't meta-talk.
+  const composed = composeAnswer(steps)
+  if (composed) {
+    finalText = composed
+  } else if (looksMeta(finalText)) {
+    // meta-talk with no successful tool behind it: ask once for a real answer
     try {
-      const retry = await runChat(c.env.AI, { messages: ask, model: agentModel, max_tokens: 1024, temperature: 0.3 })
+      const retry = await runChat(c.env.AI, {
+        messages: [...wire, { role: 'system', content: 'Answer the user directly in plain words. No JSON, no talk about tools.' }],
+        model: agentModel, max_tokens: 1024, temperature: 0.3,
+      })
       const ru = extractUsage(retry)
       usageTotal.prompt_tokens += ru.prompt_tokens
       usageTotal.completion_tokens += ru.completion_tokens
       usageTotal.total_tokens += ru.total_tokens
-      finalText = (extractText(retry) ?? '').trim()
-    } catch { /* the fallback below covers it */ }
-    if (!finalText) {
-      const last = steps[steps.length - 1]
-      finalText = `Done: ${last.summary}. (The model stayed quiet after the tool result — that is the raw outcome.)`
-    }
+      const retryText = (extractText(retry) ?? '').trim()
+      if (retryText && !looksMeta(retryText)) finalText = retryText
+    } catch { /* keep the original */ }
+    if (looksMeta(finalText)) finalText = ''
   }
 
   await recordUsage(c.env.DB, keyId, userId, usageTotal)

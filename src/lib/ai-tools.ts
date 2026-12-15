@@ -204,7 +204,8 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
         return {
           ok: true,
           content: clip({
-            used_tokens: used,
+            used_tokens: used?.used ?? 0,
+            requests_today: used?.requests ?? 0,
             budget_tokens: verdict.budget,
             remaining_tokens: verdict.remaining,
             resets_in_seconds: verdict.retry_after_seconds ?? null,
@@ -218,4 +219,103 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
   } catch (e) {
     return { ok: false, content: `Tool ${name} failed: ${e instanceof Error ? e.message : String(e)}`, summary: `${name} threw` }
   }
+}
+
+/* -- deterministic intent routing + answer composition --------------------
+   The LoRA is a small model: it often DESCRIBES a tool instead of calling
+   it, and relays tool results as meta-talk ("the tool has returned a JSON
+   object…") instead of the actual values. Both are solved server-side, so
+   the feature stays reliable regardless of the model's mood:
+
+   routeIntent()   — obvious phrasings pick the tool WITHOUT the model
+   looksMeta()     — detects the model's meta-talk when it does answer
+   composeAnswer() — the final answer is built from the REAL tool data    */
+
+export function routeIntent(text: string): { name: string; args: Record<string, unknown> } | null {
+  const t = ` ${text.toLowerCase().replace(/\s+/g, ' ')} `
+  const wants = (words: string[]) => words.some((w) => t.includes(w))
+  // quota
+  if (wants(['quota', 'budget', 'tokens left', 'tokens remaining', 'how much ai', 'ai usage', 'daily limit'])
+      && !wants(['create', 'make a', 'new key', 'raise', 'increase'])) {
+    return { name: 'get_ai_quota', args: {} }
+  }
+  // list keys (never when a write verb is present)
+  if (wants(['list', 'show', 'my', 'what are', 'display'])
+      && /\b(api\s*)?keys?\b/.test(t)
+      && !wants(['create', 'new', 'revoke', 'delete', 'remove', 'rotate'])) {
+    return { name: 'list_api_keys', args: {} }
+  }
+  // create a key (optionally named)
+  if ((/\b(create|make|generate|mint|add)\b[^.]{0,40}\bkey\b/.test(t))
+      || (/\bkey\b[^.]{0,20}\b(create|make|generate|mint)\b/.test(t))) {
+    const named = text.match(/named?\s+["']?([\w][\w-]{1,40})["']?/i)
+    const args: Record<string, unknown> = {}
+    if (named) args.name = named[1]
+    return { name: 'create_api_key', args }
+  }
+  // list conversations
+  if (wants(['list', 'show', 'my']) && /\b(conversations?|chats?)\b/.test(t) && !wants(['create', 'delete', 'new'])) {
+    return { name: 'list_conversations', args: {} }
+  }
+  // list apps
+  if (wants(['list', 'show', 'my']) && /\bapps?\b/.test(t) && !wants(['create', 'delete', 'new'])) {
+    return { name: 'list_apps', args: {} }
+  }
+  return null
+}
+
+/** The model talking ABOUT tools/results instead of using them. */
+export function looksMeta(text: string): boolean {
+  return /(tool has returned|returned a json|json object|you can use the|here'?s an example|will be revealed|cannot be shown again|each key will have|the tool will)/i.test(text)
+}
+
+/** Build the final answer from the REAL tool payloads (never the model's paraphrase). */
+export function composeAnswer(steps: Array<{ tool: string; ok: boolean; summary: string; content?: string }>): string | null {
+  const done = steps.filter((s) => s.ok)
+  if (done.length === 0) return null
+  const last = done[done.length - 1]
+  const data = safeJson(last.content)
+  const lines: string[] = []
+  try {
+    if (last.tool === 'get_ai_quota' && data) {
+      lines.push(`Your AI quota today: ${fmtNum(data.used_tokens)} of ${fmtNum(data.budget_tokens)} daily tokens used — ${fmtNum(data.remaining_tokens)} left.`)
+      if (data.resets_in_seconds) lines.push(`Resets in ${fmtDur(data.resets_in_seconds)}.`)
+    } else if (last.tool === 'list_api_keys' && Array.isArray(data)) {
+      lines.push(`You have ${data.length} API key${data.length === 1 ? '' : 's'}:`)
+      for (const k of data.slice(0, 12)) {
+        const perms = Array.isArray(k.permissions) ? k.permissions.join('/') : 'read'
+        lines.push(`- ${k.name || 'unnamed'} — ${k.key_class || 'standard'} class, ${perms}${k.last_used ? `, last used ${k.last_used}` : ', never used'}`)
+      }
+      if (data.length > 12) lines.push(`...and ${data.length - 12} more.`)
+    } else if (last.tool === 'create_api_key' && data?.key) {
+      lines.push(`Done — created the key ${data.name || 'unnamed'}.`)
+      lines.push(`Key: ${data.key}`)
+      lines.push(`Save it now — it is shown once and cannot be recovered. Permissions: ${(data.permissions || ['read']).join(', ')}.`)
+    } else if (last.tool === 'revoke_api_key') {
+      lines.push(`${last.summary}. It stops working immediately.`)
+    } else if (last.tool === 'list_apps' && Array.isArray(data)) {
+      lines.push(`You own ${data.length} app${data.length === 1 ? '' : 's'}:`)
+      for (const a of data.slice(0, 12)) lines.push(`- ${a.name}${a.slug ? ` (${a.slug})` : ''}`)
+    } else if (last.tool === 'list_conversations' && Array.isArray(data)) {
+      lines.push(`You have ${data.length} saved conversation${data.length === 1 ? '' : 's'}:`)
+      for (const c of data.slice(0, 12)) lines.push(`- ${c.title || 'Untitled'} — ${c.message_count ?? 0} messages`)
+    }
+  } catch { /* fall through to the generic line */ }
+  if (lines.length === 0) lines.push(`Done: ${last.summary}.`)
+  return lines.join('\n')
+}
+
+function safeJson(text?: string): any {
+  if (!text) return null
+  try { return JSON.parse(text) } catch { return null }
+}
+function fmtNum(n: unknown): string {
+  const v = Number(n)
+  return Number.isFinite(v) ? v.toLocaleString('en-US') : String(n ?? '-')
+}
+function fmtDur(seconds: unknown): string {
+  const s = Number(seconds)
+  if (!Number.isFinite(s) || s <= 0) return 'soon'
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
+  return `${Math.floor(s / 60)}m ${s % 60}s`
 }
