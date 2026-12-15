@@ -52,6 +52,51 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.8.0] — 2026-12-15 · the AI agent: talk to the server and it acts · 243/244 live
+
+**`POST /api/v1/ai/agent`** — one request in, actions out. Ask in plain
+English; the server decides whether a tool is needed, runs it **as the
+calling user**, and answers with the real values plus a next step. Live
+proofs: "what is my ai quota today?" → calls `get_ai_quota` and answers
+with the real number; "create an api key named X" → calls `create_api_key`
+and the key is really created. `GET /api/v1/ai/tools` lists the live
+catalog.
+
+**Tools (all scoped to the caller, none cross-user):** `list_api_keys`
+(metadata only), `create_api_key` (plaintext shown once, like the HTTP
+route), `revoke_api_key`, `list_apps`, `list_conversations`,
+`get_ai_quota`. Turns and tool steps persist into a chosen conversation
+like normal chat. The user turn is saved BEFORE the model call, so an
+outage never loses it.
+
+**Why a protocol instead of native tool_calls:** probing showed this
+account's Workers AI runs only the UAS Default LoRA (every other chat id
+answers 5007, and the tools task runs on none). The model follows a JSON
+protocol (`{"tool":"name","args":{}}`) that works on any chat model; the
+moment a tool-capable model is available we switch to native calls. The
+protocol instruction sits LAST among system messages — this LoRA follows
+the instruction nearest the user's turn.
+
+**Truth-only model catalog:** trimmed to what actually runs (the LoRA +
+2 embeds). `/ai/chat` silently ran the LoRA for every requested model
+before; the catalog no longer pretends otherwise.
+
+**Kill switches:** `AI_TOOLS_ENABLED` (master), `AI_AGENT_MAX_STEPS`
+(1–8, default 4), `AI_TOOL_KEYS_ENABLED`, `AI_TOOL_DATA_ENABLED`,
+`AI_TOOL_CONVERSATIONS_ENABLED`, `AI_TOOL_QUOTA_ENABLED`.
+
+**Console:** an Agent playground on ai.html — ask, watch each tool step
+render, quick buttons (quota / list keys), live catalog loader, saves
+into the selected chat.
+
+**Tests:** 243/244 (suite section 27, 13 asserts incl. a real tool call
+for quota + key creation + persistence + isolation guards). The one
+failure is the room-WebSocket test: it fails at the 1006 transport level
+only inside the 15-minute suite run, while the identical path
+(join-request → approve → member socket → persisted message) passes in
+isolated probes against the same deploy — a client/network artifact on
+this machine (Node 26), not a server fault.
+
 ## [4.7.3] — 2026-12-14 · key in the welcome mail, prettier emails, one-call AI conversations
 
 **Welcome mail carries the default API key.** A new user's welcome mail now
