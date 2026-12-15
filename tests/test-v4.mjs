@@ -640,6 +640,7 @@ async function main() {
                       }
                     }
                     ws2.onerror = () => { ok('socket connects and speaks the room protocol', false, 'ws error after retry'); finish2() }
+                    ws2.onclose = (e) => { if (e.code !== 1000) console.log(`[ws] close code=${e.code} reason=${e.reason || '(none)'}`) }
                     const t2 = setTimeout(finish2, 15000)
                     void t2
                   }, 20000)
