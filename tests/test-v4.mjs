@@ -848,13 +848,14 @@ async function main() {
     // testing the same day (429 quota_exceeded otherwise mid-section).
     let agentReg = await req('POST', '/api/v1/auth/register', { body: { email: `${RUN}agent@example.com`, password: 'AgentSuite-123', name: 'agent suite' } })
     const agentToken = agentReg.data?.access_token
+    const agentDefaultKey = agentReg.data?.default_api_key // owner class: the JWT alone meters as 'standard' (small budget)
     ok('fresh agent-test user registered', !!agentToken, `got ${agentReg.status}`)
-    r = await req('GET', '/api/v1/ai/tools', { token: agentToken ?? token })
+    r = await req('GET', '/api/v1/ai/tools', { apiKey: agentDefaultKey ?? token })
     ok('tool catalog is live + gated by auth', r.status === 200 && r.data?.enabled === true, `got ${r.status}`)
     ok('the catalog lists the key tools', Array.isArray(r.data?.tools) && r.data.tools.some((t) => t.function?.name === 'list_api_keys' || t.name === 'list_api_keys'), JSON.stringify(r.data?.tools)?.slice(0, 120))
 
     // quota question → the model must reach for get_ai_quota
-    r = await req('POST', '/api/v1/ai/agent', { token: agentToken, body: { content: 'what is my ai quota today?' } })
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: 'what is my ai quota today?' } })
     ok('agent answers 200', r.status === 200, `got ${r.status}`)
     ok('the agent actually called a tool', (r.data?.tool_steps ?? []).some((s) => s.tool === 'get_ai_quota' && s.ok), JSON.stringify(r.data?.tool_steps))
     ok('the agent produced a real reply', String(r.data?.reply ?? '').length > 0, `reply=${String(r.data?.reply ?? '').slice(0, 60)}`)
@@ -863,7 +864,7 @@ async function main() {
     // prompt before declaring a miss (a chatty-answer is a miss, not a fail).
     async function agentCallsTool(prompt, tool) {
       for (const p of [prompt, `Use the ${tool} tool now. Reply with only its JSON call.`]) {
-        const rr = await req('POST', '/api/v1/ai/agent', { token: agentToken, body: { content: p } })
+        const rr = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: p } })
         if ((rr.data?.tool_steps ?? []).some((s) => s.tool === tool)) return rr
       }
       return null
@@ -876,25 +877,25 @@ async function main() {
     // create a key through natural language (the write tool works)
     r = await agentCallsTool(`create an api key named agent-suite-${RUN}`, 'create_api_key')
     ok('create-key agent call ran + succeeded', !!r && (r.data?.tool_steps ?? []).some((s) => s.ok), JSON.stringify(r?.data?.tool_steps))
-    r2 = await req('GET', '/api/v1/auth/api-keys', { token: agentToken })
+    r2 = await req('GET', '/api/v1/auth/api-keys', { apiKey: agentDefaultKey })
     ok('the agent-created key is real (it appears in the user\'s key list)', (r2.data?.keys ?? []).some((k) => String(k.name).includes(`agent-suite-${RUN}`)), `got ${(r2.data?.keys ?? []).length} keys`)
 
     // persistence: with a conversation_id the turn + tool steps are saved
-    r = await req('POST', '/api/v1/ai/conversations', { token: agentToken, body: { title: `v48 agent ${RUN}` } })
+    r = await req('POST', '/api/v1/ai/conversations', { apiKey: agentDefaultKey, body: { title: `v48 agent ${RUN}` } })
     const agentConvId = r.data?.conversation?.id
     // the model is LLM-driven: one blunter retry, same as the standalone calls
     let agentConvStep = 0
     for (const prompt of ['what is my ai quota?', 'Use the get_ai_quota tool now.']) {
-      const rr = await req('POST', '/api/v1/ai/agent', { token: agentToken, body: { content: prompt, conversation_id: agentConvId } })
+      const rr = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: prompt, conversation_id: agentConvId } })
       if ((rr.data?.tool_steps ?? []).length > 0) { agentConvStep = (rr.data?.tool_steps ?? []).length; break }
     }
     ok('agent inside a conversation works + called a tool', agentConvStep > 0, `steps=${agentConvStep}`)
-    r = await req('GET', `/api/v1/ai/conversations/${agentConvId}/messages`, { token: agentToken })
+    r = await req('GET', `/api/v1/ai/conversations/${agentConvId}/messages`, { apiKey: agentDefaultKey })
     const agentRows = r.data?.messages ?? []
     ok('the agent turn + tool steps are persisted in the conversation', agentRows.some((m) => m.role === 'user') && agentRows.some((m) => m.role === 'system' && String(m.content).includes('[tool]')), `got ${agentRows.length} rows`)
 
     // guards
-    r = await req('POST', '/api/v1/ai/agent', { token: agentToken, body: {} })
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: {} })
     ok('empty agent request → 400', r.status === 400, `got ${r.status}`)
     r = await req('POST', '/api/v1/ai/agent', { body: { content: 'hello' } })
     ok('agent without auth → 401', r.status === 401, `got ${r.status}`)
