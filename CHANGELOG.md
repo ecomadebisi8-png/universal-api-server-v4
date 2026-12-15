@@ -52,6 +52,36 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.8.1] — 2026-12-15 · the agent that answers with real data · 248/249 live
+
+**Fixes for the failures found in the first console session** (the model
+described tools instead of using them, and hid the very key it created):
+- **Deterministic intent router** — obvious phrasings ("what is my ai
+  quota", "create an api key", "list my keys/apps/conversations") pick the
+  tool WITHOUT the model: exactly one tool step, no chance of the model
+  "explaining" instead of acting. Live proof: *"Your AI quota today: 0 of
+  20,000 daily tokens used — 20,000 left."*
+- **Answers composed from the REAL tool data** — the final answer is built
+  from the actual tool payloads server-side, so the key you just created is
+  SHOWN (with the save-once warning), key lists carry real names/classes,
+  quota carries real numbers. A small model's meta-paraphrase never hides
+  values again. The model is only consulted for phrasing when no tool ran.
+- **Agent mode in normal chats** — `POST /ai/chat {agent:true}` runs the
+  same tool-capable core, gated by `AI_CHAT_TOOLS_ENABLED` (default on).
+  The console's chat composer has an Agent-mode checkbox (persisted) that
+  switches Send to the agent, plus stale-conversation recovery: a deleted
+  chat no longer wedges the composer with a 404.
+- **Admins never hit an AI quota wall** — `AI_QUOTA_ADMIN_UNLIMITED`
+  (default on): owners + granted admins bypass the daily budget in chat,
+  conversations and the agent. (Fixed on the way: the admins lookup threw
+  a 500 before its table bootstrap — now fail-safe; and `getDailyUsage`
+  returns `{used, requests}`, not a number.)
+
+**Tests:** 248/249 (5 new asserts: one-step routed quota, real numbers in
+the answer, the created key visible in the reply, agent-mode chat runs
+tools, real key list). The single failure remains the room-WebSocket 1006
+client-side flake, unchanged and proven healthy in isolation.
+
 ## [4.8.0] — 2026-12-15 · the AI agent: talk to the server and it acts · 243/244 live
 
 **`POST /api/v1/ai/agent`** — one request in, actions out. Ask in plain
