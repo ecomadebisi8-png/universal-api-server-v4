@@ -75,6 +75,13 @@ export type Bindings = {
   BREVO_API_KEY?: string
   BREVO_SENDER_EMAIL?: string
   BREVO_SENDER_NAME?: string
+  /** v4.8 AI tool-calling switches */
+  AI_TOOLS_ENABLED?: string
+  AI_AGENT_MAX_STEPS?: string
+  AI_TOOL_KEYS_ENABLED?: string
+  AI_TOOL_DATA_ENABLED?: string
+  AI_TOOL_CONVERSATIONS_ENABLED?: string
+  AI_TOOL_QUOTA_ENABLED?: string
 }
 
 export type Variables = {

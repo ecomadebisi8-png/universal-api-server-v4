@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.7.3', r.data?.version === '4.7.3', `got ${r.data?.version}`)
+  ok('version is 4.8.0', r.data?.version === '4.8.0', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.7.3', r.status === 200 && spec?.info?.version === '4.7.3', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.8.0', r.status === 200 && spec?.info?.version === '4.8.0', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -767,7 +767,7 @@ async function main() {
     }
     // 5. version
     r = await req('GET', '/')
-    ok('version is 4.7.3', r.data?.version === '4.7.3', `got ${r.data?.version}`)
+    ok('version is 4.8.0', r.data?.version === '4.8.0', `got ${r.data?.version}`)
 
     /* -- 26. v4.7.3: persistent AI conversations, the one-call way -- */
     console.log('— AI conversations (v4.7.3)')
@@ -811,6 +811,53 @@ async function main() {
     ok('delete → 200', r.status === 200, `got ${r.status}`)
     r = await req('GET', `/api/v1/ai/conversations/${convId}`, { token })
     ok('deleted conversation is gone (404)', r.status === 404, `got ${r.status}`)
+
+    /* -- 27. v4.8: the AI agent (tool-calling over the caller's own resources) -- */
+    console.log('— AI agent (v4.8)')
+    r = await req('GET', '/api/v1/ai/tools', { token })
+    ok('tool catalog is live + gated by auth', r.status === 200 && r.data?.enabled === true, `got ${r.status}`)
+    ok('the catalog lists the key tools', Array.isArray(r.data?.tools) && r.data.tools.some((t) => t.function?.name === 'list_api_keys' || t.name === 'list_api_keys'), JSON.stringify(r.data?.tools)?.slice(0, 120))
+
+    // quota question → the model must reach for get_ai_quota
+    r = await req('POST', '/api/v1/ai/agent', { token, body: { content: 'what is my ai quota today?' } })
+    ok('agent answers 200', r.status === 200, `got ${r.status}`)
+    ok('the agent actually called a tool', (r.data?.tool_steps ?? []).some((s) => s.tool === 'get_ai_quota' && s.ok), JSON.stringify(r.data?.tool_steps))
+    ok('the agent produced a real reply', String(r.data?.reply ?? '').length > 0, `reply=${String(r.data?.reply ?? '').slice(0, 60)}`)
+
+    // The model is LLM-driven: give a tool call one retry with a blunter
+    // prompt before declaring a miss (a chatty-answer is a miss, not a fail).
+    async function agentCallsTool(prompt, tool) {
+      for (const p of [prompt, `Use the ${tool} tool now. Reply with only its JSON call.`]) {
+        const rr = await req('POST', '/api/v1/ai/agent', { token, body: { content: p } })
+        if ((rr.data?.tool_steps ?? []).some((s) => s.tool === tool)) return rr
+      }
+      return null
+    }
+
+    // list keys → metadata only, never key material
+    r = await agentCallsTool('list my api keys', 'list_api_keys')
+    ok('list-keys agent call ran a tool', !!r, 'the model did not reach for list_api_keys after a retry')
+
+    // create a key through natural language (the write tool works)
+    r = await agentCallsTool(`create an api key named agent-suite-${RUN}`, 'create_api_key')
+    ok('create-key agent call ran + succeeded', !!r && (r.data?.tool_steps ?? []).some((s) => s.ok), JSON.stringify(r?.data?.tool_steps))
+    r2 = await req('GET', '/api/v1/auth/api-keys', { token })
+    ok('the agent-created key is real (it appears in the user\'s key list)', (r2.data?.keys ?? []).some((k) => String(k.name).includes(`agent-suite-${RUN}`)), `got ${(r2.data?.keys ?? []).length} keys`)
+
+    // persistence: with a conversation_id the turn + tool steps are saved
+    r = await req('POST', '/api/v1/ai/conversations', { token, body: { title: `v48 agent ${RUN}` } })
+    const agentConvId = r.data?.conversation?.id
+    r = await req('POST', '/api/v1/ai/agent', { token, body: { content: 'what is my ai quota?', conversation_id: agentConvId } })
+    ok('agent inside a conversation works', r.status === 200 && (r.data?.tool_steps ?? []).length > 0, `got ${r.status}`)
+    r = await req('GET', `/api/v1/ai/conversations/${agentConvId}/messages`, { token })
+    const agentRows = r.data?.messages ?? []
+    ok('the agent turn + tool steps are persisted in the conversation', agentRows.some((m) => m.role === 'user') && agentRows.some((m) => m.role === 'system' && String(m.content).includes('[tool]')), `got ${agentRows.length} rows`)
+
+    // guards
+    r = await req('POST', '/api/v1/ai/agent', { token, body: {} })
+    ok('empty agent request → 400', r.status === 400, `got ${r.status}`)
+    r = await req('POST', '/api/v1/ai/agent', { body: { content: 'hello' } })
+    ok('agent without auth → 401', r.status === 401, `got ${r.status}`)
 
     /* -- summary -- */
       console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)

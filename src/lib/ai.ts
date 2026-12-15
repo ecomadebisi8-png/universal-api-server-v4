@@ -23,7 +23,11 @@ export type AiModelInfo = {
   price_per_m_tokens?: [number, number] // [input, output] USD
 }
 
-/** Curated catalog — everything here is usable on the free plan. */
+/** Curated catalog — TRUTH ONLY: every id here is verified runnable on this
+    account's Workers AI. Probing on 2026-12-14 showed every other chat id
+    answers 5007 no-such-model-or-task (and the tools task runs on none of
+    them), so they are deliberately NOT listed. When the account can run
+    them, add them here and they light up everywhere at once. */
 export const AI_MODELS: AiModelInfo[] = [
   {
     id: FINETUNE_BASE,
@@ -32,22 +36,6 @@ export const AI_MODELS: AiModelInfo[] = [
     context: 32768,
     note: `LoRA adapter "${DEFAULT_FINETUNE}" — the server's own trained model`,
     price_per_m_tokens: [0.11, 0.19],
-  },
-  {
-    id: '@cf/meta-llama/llama-3.1-8b-instruct-fp8',
-    name: 'Llama 3.1 8B (fast)',
-    kind: 'chat',
-    context: 128000,
-    note: 'general-purpose fallback chat model',
-    price_per_m_tokens: [0.13, 0.24],
-  },
-  {
-    id: '@cf/ibm-granite/granite-4.0-h-micro',
-    name: 'Granite 4.0 Micro (cheap)',
-    kind: 'chat',
-    context: 131072,
-    note: 'cheapest full chat — great for high-volume keys',
-    price_per_m_tokens: [0.017, 0.11],
   },
   {
     id: '@cf/baai/bge-m3',

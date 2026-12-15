@@ -76,6 +76,16 @@ TURNSTILE_ENABLED = "true"
 EMAIL_DELIVERY_ENABLED = "true"
 BREVO_SENDER_EMAIL = "adebisitemiloluwa8@gmail.com"
 BREVO_SENDER_NAME = "Universal API Server"
+# v4.8: AI tool-calling — the model may act on the caller's own resources.
+# AI_TOOLS_ENABLED = "false"  → the master switch; /agent and /tools go dark
+# AI_AGENT_MAX_STEPS          → how many tool round-trips one request may use (1–8)
+# per-group switches (each "false" hides its group from the model):
+AI_TOOLS_ENABLED = "true"
+AI_AGENT_MAX_STEPS = "4"
+AI_TOOL_KEYS_ENABLED = "true"
+AI_TOOL_DATA_ENABLED = "true"
+AI_TOOL_CONVERSATIONS_ENABLED = "true"
+AI_TOOL_QUOTA_ENABLED = "true"
 # v4.8: mirror room messages onto the event bus (SSE + /sync pull).
 # "false" = rooms are DO-socket only again (pre-v4.8 behaviour).
 ROOMS_EVENTS_ENABLED = "true"
