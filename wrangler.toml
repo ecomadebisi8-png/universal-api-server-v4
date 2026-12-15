@@ -96,6 +96,9 @@ AI_MEMORY_AUTO_EXTRACT = "false"
 EXTERNAL_AI_ENABLED = "true"
 EXTERNAL_AI_BASE_URL = "https://api.groq.com/openai/v1"
 EXTERNAL_AI_MODEL = "openai/gpt-oss-120b"
+# When the smart provider fails (down / rate-limited / bad key), quietly fall
+# back to the local LoRA instead of erroring. "false" = surface the error.
+EXTERNAL_AI_FALLBACK = "true"
 # v4.8.1: a normal chat may run the agent core by sending {agent:true}
 # (the console's Agent-mode toggle). "false" = plain chat, no tools ever.
 AI_CHAT_TOOLS_ENABLED = "true"

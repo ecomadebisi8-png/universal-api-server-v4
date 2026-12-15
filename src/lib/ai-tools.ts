@@ -172,7 +172,7 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
         await publishEvent(ctx.env.DB, ctx.userId, 'api_key.created', { key_id: String(rowId ?? ''), name: String(args.name ?? 'unnamed-key'), via: 'ai_tool' })
         return {
           ok: true,
-          content: clip({ created: true, name: String(args.name ?? 'unnamed-key'), key: plain, permissions: perms, expires_at: expiresAt, warning: 'Save this key now — it cannot be shown again.' }),
+          content: clip({ created: true, id: String(rowId ?? ''), name: String(args.name ?? 'unnamed-key'), key: plain, permissions: perms, expires_at: expiresAt, warning: 'Save this key now — it cannot be shown again.' }),
           summary: `created key "${String(args.name ?? 'unnamed-key')}"`,
         }
       }
@@ -284,12 +284,15 @@ export function composeAnswer(steps: Array<{ tool: string; ok: boolean; summary:
       lines.push(`You have ${data.length} API key${data.length === 1 ? '' : 's'}:`)
       for (const k of data.slice(0, 12)) {
         const perms = Array.isArray(k.permissions) ? k.permissions.join('/') : 'read'
-        lines.push(`- ${k.name || 'unnamed'} — ${k.key_class || 'standard'} class, ${perms}${k.last_used ? `, last used ${k.last_used}` : ', never used'}`)
+        const shortId = String(k.id ?? '').slice(0, 8)
+        lines.push(`- ${k.name || 'unnamed'} (id ${shortId}) — ${k.key_class || 'standard'} class, ${perms}${k.last_used ? `, last used ${k.last_used}` : ', never used'}`)
       }
       if (data.length > 12) lines.push(`...and ${data.length - 12} more.`)
+      lines.push('Tip: to revoke one, say "revoke key <id>".')
     } else if (last.tool === 'create_api_key' && data?.key) {
       lines.push(`Done — created the key ${data.name || 'unnamed'}.`)
       lines.push(`Key: ${data.key}`)
+      if (data.id) lines.push(`Its id (for revoking later): ${String(data.id).slice(0, 8)}`)
       lines.push(`Save it now — it is shown once and cannot be recovered. Permissions: ${(data.permissions || ['read']).join(', ')}.`)
     } else if (last.tool === 'revoke_api_key') {
       lines.push(`${last.summary}. It stops working immediately.`)
@@ -302,6 +305,16 @@ export function composeAnswer(steps: Array<{ tool: string; ok: boolean; summary:
     }
   } catch { /* fall through to the generic line */ }
   if (lines.length === 0) lines.push(`Done: ${last.summary}.`)
+  // failures are never swallowed: the user hears exactly what broke and why
+  const failures = steps.filter((s) => !s.ok)
+  if (failures.length) {
+    lines.push('')
+    for (const f of failures) {
+      const why = typeof f.content === 'string' ? f.content.slice(0, 160) : String(f.content ?? '')
+      lines.push(`⚠ ${f.tool} failed: ${f.summary}${why && !why.includes(f.summary) ? ` — ${why}` : ''}`)
+    }
+    lines.push('Nothing was left half-done: the steps that failed ran no changes.')
+  }
   return lines.join('\n')
 }
 

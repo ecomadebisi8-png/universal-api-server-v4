@@ -30,7 +30,7 @@ import {
 } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, getDailyUsage, recordUsage } from '../lib/ai-quota'
 import { agentHandler } from './ai-agent'
-import { externalEnabled, externalChat, externalModel } from '../lib/ai-external'
+import { externalEnabled, externalChat, externalModel, externalChatModels, chatWithFallback } from '../lib/ai-external'
 import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY, autoExtractEnabled } from '../lib/ai-memory'
 import { getConversationRow, insertMessageRow, listMessageRows } from '../lib/db'
 import { publishEvent } from '../lib/events'
@@ -83,14 +83,24 @@ app.get('/', (c) =>
 )
 
 /* -- Catalog -- */
-app.get('/models', (c) =>
-  c.json({
+app.get('/models', (c) => {
+  // the external provider's models join the catalog when it is on, so the
+  // console can pick any of them (only EXTERNAL_AI_MODEL serves by default)
+  const extras = externalEnabled(c.env)
+    ? externalChatModels(c.env).map((m) => ({
+        id: m.id, name: m.name, kind: 'chat', provider: 'external',
+        context: 131072, note: m.note,
+        active: c.env.EXTERNAL_AI_MODEL === m.id,
+      }))
+    : []
+  return c.json({
     status: 'ok',
-    models: AI_MODELS,
+    models: [...extras, ...AI_MODELS],
     finetune: { name: DEFAULT_FINETUNE, base: DEFAULT_CHAT_MODEL },
-    note: 'The first entry is the server\'s own trained LoRA adapter.',
+    default_chat_model: externalEnabled(c.env) ? externalModel(c.env) : DEFAULT_CHAT_MODEL,
+    note: 'provider=external entries run on the configured smart provider; otherwise the first entry is the server\'s own trained LoRA adapter.',
   })
-)
+})
 
 /* -- Quota status for the calling key -- */
 app.get('/quota', async (c) => {
@@ -255,14 +265,24 @@ app.post('/chat', async (c) => {
         // that (smarter) model; the LoRA keeps streaming until a stream-capable
         // provider path is added.
         let result: unknown
-        let usedModel = opts.model ?? DEFAULT_CHAT_MODEL
-        if (externalEnabled(c.env)) {
-          result = await externalChat(c.env, contextMessages, { max_tokens: opts.max_tokens, temperature: opts.temperature })
-          usedModel = externalModel(c.env)
-        } else {
-          result = await runChat(c.env.AI, { ...opts, stream: false })
-        }
-        const usage = extractUsage(result)
+            let usedModel = opts.model ?? DEFAULT_CHAT_MODEL
+            let smartFallback = false
+            if (externalEnabled(c.env)) {
+              // the smart provider serves the answer; if it fails we fall back to the
+              // LoRA that always runs (EXTERNAL_AI_FALLBACK=false opts out)
+              const out = await chatWithFallback(
+                c.env,
+                contextMessages,
+                { max_tokens: opts.max_tokens, temperature: opts.temperature },
+                (msgs, o) => runChat(c.env.AI!, { messages: msgs, model: DEFAULT_CHAT_MODEL, max_tokens: o.max_tokens ?? 1024, temperature: o.temperature ?? 0.6 })
+              )
+              result = out.result
+              smartFallback = out.fallback
+              usedModel = out.fallback ? DEFAULT_CHAT_MODEL : externalModel(c.env)
+            } else {
+              result = await runChat(c.env.AI!, { ...opts, stream: false })
+            }
+            const usage = extractUsage(result)
         await recordUsage(c.env.DB, who.keyId, who.userId, usage)
         const reply = extractText(result)
         await publishEvent(c.env.DB, who.userId, 'ai.request', {
@@ -290,6 +310,8 @@ app.post('/chat', async (c) => {
           // report the model that ACTUALLY answered (external provider when on)
           model: usedModel,
           finetune: externalEnabled(c.env) ? null : DEFAULT_FINETUNE,
+          // 'local' = the smart provider failed and the LoRA answered instead
+          ...(smartFallback ? { fallback: 'local' } : {}),
           response: reply,
           usage,
           conversation_id: conversationId,

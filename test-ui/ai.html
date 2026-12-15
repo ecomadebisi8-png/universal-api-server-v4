@@ -167,19 +167,18 @@
   }
 
   /* -- v4.3: model picker fed by the live catalog (+ a curated fallback) -- */
-  const CURATED_MODELS = [
-    ['', 'server default (uas-default)'],
-    ['@cf/meta/llama-3.1-8b-instruct-fp8', 'Llama 3.1 8B · fast + cheap'],
-    ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Llama 3.3 70B · strong all-rounder'],
-    ['@cf/meta/llama-4-scout-17b-16e-instruct', 'Llama 4 Scout 17B · 131K ctx + tools'],
-    ['@cf/deepseek-ai/deepseek-v4-flash-0731', 'DeepSeek V4 Flash · 1M ctx'],
-    ['@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', 'DeepSeek R1 Distill 32B · reasoning'],
-    ['@cf/qwen/qwen3.8-27b', 'Qwen 3.8 27B · 262K + vision'],
-    ['@cf/qwen/qwen2.5-coder-32b-instruct', 'Qwen 2.5 Coder 32B · code'],
-    ['@cf/openai/gpt-oss-120b', 'GPT-OSS 120B · OpenAI open weights'],
-    ['@cf/zai-org/glm-5.3-flash', 'GLM 5.3 Flash · 1M ctx'],
-    ['@cf/ibm-granite/granite-4.0-h-micro', 'Granite 4.0 Micro · tiny + reliable'],
-  ]
+  /* v4.8.4: the honest list. The @cf/* chat models DO NOT run on this
+       Cloudflare account (they 5007), so the console offers the smart Groq
+       models + the one model that genuinely always works (the LoRA). */
+    const CURATED_MODELS = [
+      ['', 'server default (the smart model · Groq gpt-oss-120b)'],
+      ['openai/gpt-oss-120b', 'GPT-OSS 120B · Groq · strongest'],
+      ['openai/gpt-oss-20b', 'GPT-OSS 20B · Groq · fastest'],
+      ['qwen/qwen3.8-27b', 'Qwen 3.8 27B · Groq · versatile + code'],
+      ['allam-2-7b', 'Allam 2 7B · Groq · Arabic-first'],
+      ['@cf/mistral/mistral-7b-instruct-v0.2-lora', 'UAS Default LoRA · local, always on'],
+      ['bge-m3', 'BGE-M3 · embeddings'],
+    ]
 
   async function loadModelCatalog() {
     const sel = document.getElementById('chat-model')
@@ -508,7 +507,7 @@
       return body
     }
 
-    async function sendChat() {
+async function sendChat() {
       const text = document.getElementById('chat-msg').value.trim()
       if (!text) return toast('err', 'Empty', 'Type a message first')
       const out = document.getElementById('chat-out')
@@ -521,7 +520,8 @@
         if (r.status === 200) {
           if (convId) { appendToThread('user', text); appendToThread('assistant', String(r.data.reply ?? '')) }
           const stepLines = steps.map((s) => `⚙ ${s.tool} → ${s.ok ? 'ok' : 'failed'} — ${s.summary}`).join('\n')
-          out.textContent = (stepLines ? stepLines + '\n\n' : '') + String(r.data.reply ?? '(no reply)')
+          const fbLine = r.data.fallback === 'local' ? '⚠ the smart model was unavailable — the local model answered\n\n' : ''
+          out.textContent = fbLine + (stepLines ? stepLines + '\n\n' : '') + String(r.data.reply ?? '(no reply)')
           if (convId) loadConversations()
         } else if (r.status === 429) out.textContent = 'Daily quota exceeded — see the quota card above.'
         else out.textContent = r.data?.error ?? 'The agent call failed'
@@ -533,8 +533,12 @@
       consoleLog('console', 'POST', '/api/v1/ai/chat', r)
       if (r.status === 200) {
         if (convId) { appendToThread('user', text); appendToThread('assistant', String(r.data.response ?? '')) }
-        // esc() encodes &<>"' — content is untrusted server output, so escape it
-        out.innerHTML = `<div class="small muted">model ${esc(r.data.model)} · ${r.data.usage.total_tokens} tokens${convId ? ' · saved' : ''}</div>` + esc(r.data.response)
+        // esc() encodes the only dynamic values (model id + response text);
+        // the rest is static markup — untrusted content can't inject markup.
+        const fb = r.data.fallback === 'local'
+          ? ' · ⚠ the smart model was unavailable, the local one answered'
+          : ''
+        out.innerHTML = `<div class="small muted">model ${esc(r.data.model)} · ${r.data.usage.total_tokens} tokens${convId ? ' · saved' : ''}${fb}</div>` + esc(r.data.response)
         if (convId) loadConversations()
       }
       else if (r.status === 429) out.textContent = 'Daily quota exceeded — see the quota card above.'

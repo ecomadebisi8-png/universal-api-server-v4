@@ -35,7 +35,7 @@ import { DEFAULT_CHAT_MODEL, extractText, extractUsage, isKnownChatModel, runCha
 import { checkQuota, ensureAiUsageTable, recordUsage } from '../lib/ai-quota'
 import { buildChatContext } from '../lib/ai-memory'
 import { enabledTools, executeTool, TOOL_CATALOG, routeIntent, looksMeta, composeAnswer, type ToolContext } from '../lib/ai-tools'
-import { externalEnabled, externalChat, externalModel } from '../lib/ai-external'
+import { externalEnabled, externalChat, externalModel, chatWithFallback } from '../lib/ai-external'
 import { getConversationRow, insertMessageRow, ensureAuthTablesOnce, getUserById } from '../lib/db'
 import { publishEvent } from '../lib/events'
 
@@ -221,16 +221,26 @@ export async function agentHandler(c: any) {
 
   let finalText = ''
   const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
-  // v4.8.2: a smarter model lives one env var away (any OpenAI-compatible provider)
-  const useExternal = externalEnabled(c.env as any)
-  const agentModel = useExternal
-    ? externalModel(c.env as any)
-    : (body?.model && isKnownChatModel(body.model) ? body.model : DEFAULT_CHAT_MODEL)
-  /** One model turn: the external provider when configured, else the LoRA. */
-  async function think(messages: any[], maxTokens = 1024) {
-    if (useExternal) return externalChat(c.env as any, messages, { max_tokens: maxTokens, temperature: 0.3 })
-    return runChat(c.env.AI, { messages, model: agentModel, max_tokens: maxTokens, temperature: 0.3 })
-  }
+  // v4.8.2: a smarter model lives one env var away (any OpenAI-compatible provider);
+    // v4.8.4: if it fails the agent falls back to the LoRA automatically
+    const useExternal = externalEnabled(c.env as any)
+    let agentFallback = false
+    const localAgentModel = body?.model && isKnownChatModel(body.model) ? body.model : DEFAULT_CHAT_MODEL
+    const agentModel = useExternal
+      ? externalModel(c.env as any)
+      : localAgentModel
+    /** One model turn: the external provider when configured, else the LoRA. */
+    async function think(messages: any[], maxTokens = 1024) {
+      if (useExternal) {
+        const out = await chatWithFallback(
+          c.env as any, messages, { max_tokens: maxTokens, temperature: 0.3 },
+          (msgs, o) => runChat(c.env.AI!, { messages: msgs, model: DEFAULT_CHAT_MODEL, max_tokens: o.max_tokens ?? 1024, temperature: o.temperature ?? 0.3 })
+        )
+        agentFallback = agentFallback || out.fallback
+        return out.result
+      }
+      return runChat(c.env.AI!, { messages, model: agentModel, max_tokens: maxTokens, temperature: 0.3 })
+    }
 
   /** Run a tool and record it. */
   async function runTool(name: string, args: Record<string, unknown>) {

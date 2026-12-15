@@ -68,3 +68,51 @@ export async function externalChat(
   }
   return await res.json()
 }
+
+/** Chat with automatic fallback to the local model (v4.8.4).
+    The smart provider is a guest: if it is down, rate-limited or
+    returns garbage, the caller silently falls back to the LoRA that
+    always runs — an answer beats an error. EXTERNAL_AI_FALLBACK=false
+    opts out. The returned shape says which brain answered. */
+export async function chatWithFallback(
+  env: ExternalEnv & { AI?: unknown; EXTERNAL_AI_FALLBACK?: string },
+  messages: ChatMessage[],
+  opts: { max_tokens?: number; temperature?: number; model?: string } = {},
+  localRun?: (messages: ChatMessage[], opts: { max_tokens?: number; temperature?: number }) => Promise<unknown>
+): Promise<{ result: unknown; fallback: boolean; error?: string }> {
+  if (!externalEnabled(env)) {
+    const result = await (localRun
+      ? localRun(messages, opts)
+      : Promise.reject(new Error('no local runner supplied')))
+    return { result, fallback: false }
+  }
+  try {
+    const result = await externalChat(env, messages, opts)
+    return { result, fallback: false }
+  } catch (e) {
+    if (env.EXTERNAL_AI_FALLBACK === 'false' || !localRun) throw e
+    console.warn('[EXTERNAL AI] falling back to the local model:', e instanceof Error ? e.message : String(e))
+    try {
+      const result = await localRun(messages, opts)
+      return { result, fallback: true, error: e instanceof Error ? e.message : String(e) }
+    } catch (localError) {
+      throw e // the local failure is the more honest one
+    }
+  }
+}
+
+/** Models the configured external provider is known to serve (static list —
+    cheap, no extra round-trip per /models call; refreshed when we change
+    provider). Each entry is filtered to what OUR key actually has. */
+export function externalChatModels(env: ExternalEnv): Array<{ id: string; name: string; note: string }> {
+  const base = String(env.EXTERNAL_AI_BASE_URL ?? '')
+  if (base.includes('groq.com')) {
+    return [
+      { id: 'openai/gpt-oss-120b', name: 'GPT-OSS 120B (Groq)', note: 'the strongest on your key — 117B MoE, great reasoning' },
+      { id: 'openai/gpt-oss-20b', name: 'GPT-OSS 20B (Groq)', note: 'small and very fast' },
+      { id: 'qwen/qwen3.8-27b', name: 'Qwen 3.8 27B (Groq)', note: 'strong multivalent chat + code' },
+      { id: 'allam-2-7b', name: 'Allam 2 7B (Groq)', note: 'Arabic-first chat' },
+    ]
+  }
+  return []
+}
