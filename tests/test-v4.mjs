@@ -600,7 +600,8 @@ async function main() {
   // live WebSocket: user 2 posts over the socket; user 1 must receive it
     // broadcast by the Durable Object (and it must be persisted once, not twice)
     await new Promise((resolve) => {
-      const ws = new WebSocket(`wss://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/rooms/${roomId}/ws?token=${room2Token}`)
+          let outerTimer = null
+          const ws = new WebSocket(`wss://universal-api-server-v4.ecomadebisi8-94e.workers.dev/api/v1/rooms/${roomId}/ws?token=${room2Token}`)
       const seen = []
       let done = false
       const finish = () => { if (!done) { done = true; try { ws.close() } catch {} resolve() } }
@@ -643,9 +644,8 @@ async function main() {
                     void t2
                   }, 20000)
                 }
-            clearTimeout(outerTimer)
-            const outerTimer = setTimeout(finish, 15000)
-          })
+            outerTimer = setTimeout(finish, 15000)
+                      })
     await new Promise((res) => setTimeout(res, 800)) // let the DO persist + broadcast land
     r = await req('GET', `/api/v1/rooms/${roomId}/messages`, { token: roomToken })
     const socketMsgs = (r.data?.messages ?? []).filter((m) => m.content === 'hello over the socket')
