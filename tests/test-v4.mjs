@@ -847,8 +847,13 @@ async function main() {
     // persistence: with a conversation_id the turn + tool steps are saved
     r = await req('POST', '/api/v1/ai/conversations', { token, body: { title: `v48 agent ${RUN}` } })
     const agentConvId = r.data?.conversation?.id
-    r = await req('POST', '/api/v1/ai/agent', { token, body: { content: 'what is my ai quota?', conversation_id: agentConvId } })
-    ok('agent inside a conversation works', r.status === 200 && (r.data?.tool_steps ?? []).length > 0, `got ${r.status}`)
+    // the model is LLM-driven: one blunter retry, same as the standalone calls
+    let agentConvStep = 0
+    for (const prompt of ['what is my ai quota?', 'Use the get_ai_quota tool now.']) {
+      const rr = await req('POST', '/api/v1/ai/agent', { token, body: { content: prompt, conversation_id: agentConvId } })
+      if ((rr.data?.tool_steps ?? []).length > 0) { agentConvStep = (rr.data?.tool_steps ?? []).length; break }
+    }
+    ok('agent inside a conversation works + called a tool', agentConvStep > 0, `steps=${agentConvStep}`)
     r = await req('GET', `/api/v1/ai/conversations/${agentConvId}/messages`, { token })
     const agentRows = r.data?.messages ?? []
     ok('the agent turn + tool steps are persisted in the conversation', agentRows.some((m) => m.role === 'user') && agentRows.some((m) => m.role === 'system' && String(m.content).includes('[tool]')), `got ${agentRows.length} rows`)

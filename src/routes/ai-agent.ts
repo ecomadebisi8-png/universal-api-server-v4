@@ -47,21 +47,20 @@ function maxSteps(env: Bindings): number {
   return Math.min(Math.max(Number.isFinite(n) ? n : 4, 1), 8)
 }
 
-/** The protocol the model must follow. Hard rules FIRST (this model parrots
-    meta-guidance back when given room), then the tool list, then a short
-    presentation guide: real values, one next step, never raw JSON. */
+/** The protocol the model must follow. DO NOT "improve" the wording: this
+    LoRA is extremely prompt-sensitive. Two rewrites (a decision guide, a
+    numbered-rules version) both made it DESCRIBE tools instead of calling
+    them; this original strict wording is the one proven to work live. */
 function protocolPrompt(names: string[]): string {
   const list = TOOL_CATALOG.filter((t) => names.includes(t.name))
-    .map((t) => `- ${t.name}: ${t.description}${t.write ? ' (WRITE — only when the user clearly asked)' : ''}`).join('\n')
+    .map((t) => `- ${t.name}: ${t.description}`).join('\n')
   return [
-    'You are the Universal API Server agent.',
-    'RULE 1: When the user asks about their own things (keys, apps, conversations, quota) or asks you to do something on the server, answer with ONLY this JSON and nothing else:',
+    'You can act on the user\'s own resources on this server.',
+    'When you need data or an action, reply with EXACTLY one JSON object and nothing else:',
     '{"tool":"<name>","args":{...}}',
-    'RULE 2: When the user asks anything else — chit-chat, opinions, explanations — answer in plain words, no JSON.',
-    'RULE 3: Never describe a tool. Never write about calling a tool. Either the JSON line alone, or plain words.',
-    'Tools:',
-    list || '(none enabled — answer everything in plain words)',
-    'After a [tool ...] result arrives, give the final answer in plain words: lead with the real values, say what you did in one line, add at most one short next step. No raw JSON. No key material except a key you just created.',
+    'The available tools are:',
+    list || '(none enabled)',
+    'Rules: never invent a tool name. Never include prose in a tool reply. After a tool result comes back as a [tool …] message, either call another tool the same way or give the final answer in plain language. Never reveal key material beyond the one key you just created.',
   ].join('\n')
 }
 
@@ -167,10 +166,13 @@ async function agentHandler(c: any) {
   }
 
   const { memoryPrompt, history } = await buildChatContext(c.env.DB, userId, conversationId)
+  // The protocol instruction goes LAST among the system messages, closest to
+  // the user's turn — this LoRA follows the instruction nearest the question
+  // (verified live: first position lets the memory prompt derail it).
   const wire: ChatMessage[] = [
-    { role: 'system', content: protocolPrompt(enabledTools(c.env as any).map((t) => t.function.name)) },
     ...(memoryPrompt ? [{ role: 'system' as const, content: memoryPrompt }] : []),
     ...history,
+    { role: 'system', content: protocolPrompt(enabledTools(c.env as any).map((t) => t.function.name)) },
     ...(userText ? [{ role: 'user' as const, content: userText }] : []),
     ...incoming,
   ]
