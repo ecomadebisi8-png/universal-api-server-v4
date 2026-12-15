@@ -47,39 +47,26 @@ function maxSteps(env: Bindings): number {
   return Math.min(Math.max(Number.isFinite(n) ? n : 4, 1), 8)
 }
 
-/** The protocol the model must follow, built from the live catalog.
-    Written as a decision guide, not just a format spec: the model must know
-    WHEN to act, HOW to present what it learned, and WHAT to suggest next —
-    that judgement is what makes it feel like an agent instead of a lookup. */
+/** The protocol the model must follow. Hard rules FIRST (this model parrots
+    meta-guidance back when given room), then the tool list, then a short
+    presentation guide: real values, one next step, never raw JSON. */
 function protocolPrompt(names: string[]): string {
   const list = TOOL_CATALOG.filter((t) => names.includes(t.name))
-    .map((t) => `- ${t.name}: ${t.description}${t.write ? ' (this one CHANGES something — only when the user clearly asked)' : ''}`).join('\n')
+    .map((t) => `- ${t.name}: ${t.description}${t.write ? ' (WRITE — only when the user clearly asked)' : ''}`).join('\n')
   return [
-    'You are the Universal API Server agent. You can act on the signed-in user\'s own resources on this server.',
-    '',
-    'WHEN TO USE A TOOL:',
-    '- The user asks about THEIR things (keys, apps, conversations, quota), or asks you to DO something on the server (create/revoke a key) — use a tool.',
-    '- General chat, opinions, explanations, coding help, greetings — answer directly, no tool.',
-    '- Never call a tool "just to look around". One tool per question, the most specific one.',
-    '',
-    'HOW TO CALL: reply with EXACTLY one JSON object and nothing else:',
+    'You are the Universal API Server agent.',
+    'RULE 1: When the user asks about their own things (keys, apps, conversations, quota) or asks you to do something on the server, answer with ONLY this JSON and nothing else:',
     '{"tool":"<name>","args":{...}}',
-    'Available tools:',
-    list || '(none enabled — answer everything directly and say the tools are off)',
-    '',
-    'HOW TO ANSWER AFTER A TOOL RESULT:',
-    '- Start with the ANSWER, using the real numbers/values the tool returned — never invent or round what you did not receive.',
-    '- State what you did, in one short line: "Done — created the key \'invoices\'." or "You\'ve got 4,271 of your 10,000 daily tokens left."',
-    '- Then suggest ONE useful next step, briefly, when it genuinely helps: e.g. "want me to revoke the old key?", "that quota resets at midnight WAT", "you can see it in the console under API keys".',
-    '- Never paste raw JSON at the user. Never reveal key material except the one key you just created, which you show once with "save it now".',
-    '- If a tool result is an error, say what failed in plain words and the one thing to try next. Do not retry silently.',
-    '- If no tool fits, say what you cannot do and what you CAN do instead.',
-    '',
-    'STYLE: short, direct, friend-shaped. One answer, one suggestion. No filler.',
+    'RULE 2: When the user asks anything else — chit-chat, opinions, explanations — answer in plain words, no JSON.',
+    'RULE 3: Never describe a tool. Never write about calling a tool. Either the JSON line alone, or plain words.',
+    'Tools:',
+    list || '(none enabled — answer everything in plain words)',
+    'After a [tool ...] result arrives, give the final answer in plain words: lead with the real values, say what you did in one line, add at most one short next step. No raw JSON. No key material except a key you just created.',
   ].join('\n')
 }
 
-/** Pull a tool request out of the model's reply. Tolerates ```json fences. */
+/** Pull a tool request out of the model's reply. Tolerates ```json fences and
+    the model's markdown-escaping habit (it writes get\_ai\_quota sometimes). */
 function parseToolRequest(text: string): { name: string; args: Record<string, unknown> } | null {
   let t = text.trim()
   const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i)
@@ -93,10 +80,15 @@ function parseToolRequest(text: string): { name: string; args: Record<string, un
     if (t[i] === '}') {
       depth--
       if (depth === 0) {
-        try {
-          const obj = JSON.parse(t.slice(start, i + 1)) as { tool?: string; args?: Record<string, unknown> }
-          if (obj?.tool && typeof obj.tool === 'string') return { name: obj.tool, args: obj.args ?? {} }
-        } catch { /* fall through */ }
+        const raw = t.slice(start, i + 1)
+        for (const candidate of [raw, raw.replace(/\\([\\_*])/g, '$1')]) {
+          try {
+            const obj = JSON.parse(candidate) as { tool?: string; args?: Record<string, unknown> }
+            if (obj?.tool && typeof obj.tool === 'string') {
+              return { name: obj.tool.trim(), args: obj.args ?? {} }
+            }
+          } catch { /* try the unescaped form */ }
+        }
         return null
       }
     }
