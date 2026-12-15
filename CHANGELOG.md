@@ -52,6 +52,32 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.8.3] — 2026-12-15 · the smarter model is LIVE: Groq gpt-oss-120b · 248/249 live
+
+**Groq is connected and serving.** `EXTERNAL_AI_ENABLED=true` +
+`EXTERNAL_AI_BASE_URL=https://api.groq.com/openai/v1` + the
+`EXTERNAL_AI_API_KEY` secret + `EXTERNAL_AI_MODEL=openai/gpt-oss-120b`
+(a 117B-class MoE — the strongest model on this key). Non-streamed chat
+AND the agent now run on it; streaming stays on the LoRA until a
+stream-capable provider path is added.
+
+**Live proofs:** the agent answered "explain what my api key can do on
+this server" by calling `list_api_keys` and replying with the REAL key
+list ("default — owner class, read, last used 2026-12-15 23:00:50"); a
+general-knowledge chat answered at 120B quality; and a deliberately
+broken external model produced a clean 500 — proving the chat path
+really runs on the external provider (not a silent fallback).
+
+**Honesty fix:** the chat response now reports the model that ACTUALLY
+answered (it used to echo the requested/default name while the LoRA
+did the work), and the `/models` probe showed `llama-3.3-70b-versatile`
+is NOT available on this Groq key — only gpt-oss-120b/20b, qwen3.8-27b
+and allam-2-7b are.
+
+**Tests:** 248/249 — the whole suite's AI sections now exercise the Groq
+path and pass; the single miss is still the known client-side
+WebSocket 1006 flake.
+
 ## [4.8.2] — 2026-12-15 · memory discipline + a smarter model one var away · 248/249 live
 
 **Memory stores only what you tell it to remember.** Auto-distillation

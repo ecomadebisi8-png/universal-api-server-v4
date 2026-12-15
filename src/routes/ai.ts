@@ -286,13 +286,14 @@ app.post('/chat', async (c) => {
     }
 
     return c.json({
-      status: 'ok',
-      model: opts.model ?? DEFAULT_CHAT_MODEL,
-      finetune: DEFAULT_FINETUNE,
-      response: reply,
-      usage,
-      conversation_id: conversationId,
-    })
+          status: 'ok',
+          // report the model that ACTUALLY answered (external provider when on)
+          model: usedModel,
+          finetune: externalEnabled(c.env) ? null : DEFAULT_FINETUNE,
+          response: reply,
+          usage,
+          conversation_id: conversationId,
+        })
   } catch (e) {
     return c.json(
       { error: 'AI run failed', message: e instanceof Error ? e.message : String(e) },
