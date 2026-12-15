@@ -84,10 +84,28 @@
     <textarea id="embed-input" rows="2" placeholder="chelsea football club">chelsea football club</textarea>
     <div class="row" style="margin-top:10px"><button class="btn" onclick="sendEmbed()">Embed</button></div>
     <div class="small muted" id="embed-out" style="margin-top:8px">// vector summary lands here</div>
-  </div>
+      </div>
 
-  <div class="card">
-    <div class="card-title">🗺️ Endpoints</div>
+      <!-- v4.8: the agent playground -->
+      <div class="card">
+        <div class="card-title">🤖 Agent <span class="small muted" id="agent-conv-indicator">— no chat selected (standalone)</span></div>
+        <div class="card-desc">Ask in plain English; the agent decides whether a tool is needed, runs it as YOU, then answers with the real values and a next step. With a chat selected, the agent run saves into that conversation. <span class="mono">POST /api/v1/ai/agent</span> · <span class="mono">GET /api/v1/ai/tools</span></div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn small ghost" style="flex:none" onclick="loadAgentTools()">↻ tools</button>
+          <span class="hint" id="agent-tools-hint">// load the live tool catalog</span>
+        </div>
+        <div class="field"><label>Ask the agent</label><textarea class="input" id="agent-msg" rows="2" placeholder="what is my ai quota today? · create an api key named invoices · list my apps"></textarea></div>
+        <div class="row">
+          <button class="btn primary" onclick="askAgent()">Ask</button>
+          <button class="btn ghost" onclick="askAgent('what is my ai quota today?')">Quota</button>
+          <button class="btn ghost" onclick="askAgent('list my api keys')">List keys</button>
+        </div>
+        <div class="divider"></div>
+        <div class="chat-thread" id="agent-thread"><div class="console-empty">// tool steps and answers appear here</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">🗺️ Endpoints</div>
     <div class="endpoint-terms">
       <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/ai/chat</span><span class="grow"></span><span class="pill green">{ messages, model?, max_tokens?, stream? }</span></div>
       <div class="endpoint"><span class="chip post">POST</span><span class="path">/api/v1/ai/embed</span><span class="grow"></span><span class="pill">{ texts: string[] }</span></div>
@@ -316,6 +334,8 @@
       Store.convId = conv.id
       Store.convTitle = conv.title || 'chat'
       document.getElementById('conv-indicator').textContent = `— ${conv.title || 'chat'} (saved)`
+      const aind = document.getElementById('agent-conv-indicator')
+      if (aind) aind.textContent = `— saves into "${conv.title || 'chat'}"`
       const r = await api('GET', `/api/v1/ai/conversations/${conv.id}/messages`, { })
       consoleLog('console', 'GET', `/api/v1/ai/conversations/${conv.id}/messages`, r)
       const messages = r.data?.messages ?? []
@@ -343,6 +363,8 @@
       Store.convId = ''
       Store.convTitle = ''
       document.getElementById('conv-indicator').textContent = '— no chat selected (stateless)'
+      const aind = document.getElementById('agent-conv-indicator')
+      if (aind) aind.textContent = '— no chat selected (standalone)'
       document.getElementById('resume-banner').style.display = 'none'
       document.getElementById('chat-thread').innerHTML = '<div class="console-empty">// stateless mode — send a message to chat without saving it</div>'
       document.getElementById('conv-grid')?.querySelectorAll('.record').forEach((card) => { card.style.borderColor = '' })
@@ -520,6 +542,64 @@
       out.textContent = `stream error: ${String(e)}`
     }
     refreshQuota()
+  }
+
+  /* -- v4.8: the agent playground ----------------------------------------------
+   Plain-English asks. The server decides tool-vs-answer, runs the tools AS
+   the user, and we show each step so you can watch the agent think. */
+  let agentBusy = false
+
+  async function loadAgentTools() {
+    if (!Store.token) return toast('err', 'Sign in first', 'Capture a token on the auth page')
+    const r = await api('GET', '/api/v1/ai/tools')
+    consoleLog('console', 'GET', '/api/v1/ai/tools', r)
+    const hint = document.getElementById('agent-tools-hint')
+    if (r.status !== 200) { hint.textContent = r.data?.error ?? 'tools unavailable'; return }
+    const names = (r.data?.tools ?? []).map((t) => t.name ?? t.function?.name).filter(Boolean)
+    hint.textContent = `${names.length} tools live${r.data?.enabled === false ? ' (disabled)' : ''}: ${names.join(', ')} · max ${r.data?.max_steps ?? '?'} steps`
+  }
+
+  function agentStepLine(s) {
+    const row = document.createElement('div')
+    row.style.cssText = 'font-family:var(--mono, monospace);font-size:12px;color:var(--cyan);padding:2px 0'
+    row.textContent = `⚙ ${s.tool} → ${s.ok ? 'ok' : 'failed'} — ${s.summary}`
+    return row
+  }
+
+  async function askAgent(preset) {
+    if (agentBusy) return
+    const box = document.getElementById('agent-msg')
+    const text = (preset ?? box.value).trim()
+    if (!text) return toast('err', 'Empty', 'Type what you want the agent to do')
+    if (!Store.token) return toast('err', 'Sign in first', 'Capture a token on the auth page')
+    agentBusy = true
+    const thread = document.getElementById('agent-thread')
+    const you = document.createElement('div')
+    you.style.cssText = 'padding:4px 0;color:var(--muted);font-size:13px'
+    you.textContent = 'you: ' + text
+    thread.appendChild(you)
+    const thinking = document.createElement('div')
+    thinking.style.cssText = 'padding:4px 0;color:var(--muted);font-size:13px'
+    thinking.textContent = 'agent: thinking…'
+    thread.appendChild(thinking)
+    const body = { content: text }
+    if (convId) body.conversation_id = convId
+    const r = await api('POST', '/api/v1/ai/agent', body)
+    consoleLog('console', 'POST', '/api/v1/ai/agent', r)
+    thread.removeChild(thinking)
+    const steps = r.data?.tool_steps ?? []
+    for (const s of steps) thread.appendChild(agentStepLine(s))
+    const answer = document.createElement('div')
+    answer.style.cssText = 'padding:6px 0;color:var(--foreground);font-size:14px;white-space:pre-wrap'
+    answer.textContent = r.status === 200
+      ? `agent: ${r.data?.reply || '(no answer — check the steps above)'}${steps.length ? `  [${steps.length} tool step${steps.length === 1 ? '' : 's'}]` : ''}`
+      : `agent error (${r.status}): ${r.data?.error ?? 'failed'}`
+    thread.appendChild(answer)
+    thread.scrollTop = thread.scrollHeight
+    box.value = ''
+    agentBusy = false
+    refreshQuota()
+    if (convId) loadConversations()
   }
 
   async function sendEmbed() {
