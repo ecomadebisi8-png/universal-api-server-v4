@@ -877,7 +877,7 @@ async function main() {
     // create a key through natural language (the write tool works)
     r = await agentCallsTool(`create an api key named agent-suite-${RUN}`, 'create_api_key')
     ok('create-key agent call ran + succeeded', !!r && (r.data?.tool_steps ?? []).some((s) => s.ok), JSON.stringify(r?.data?.tool_steps))
-    r2 = await req('GET', '/api/v1/auth/api-keys', { apiKey: agentDefaultKey })
+    r2 = await req('GET', '/api/v1/auth/api-keys', { token: agentToken })
     ok('the agent-created key is real (it appears in the user\'s key list)', (r2.data?.keys ?? []).some((k) => String(k.name).includes(`agent-suite-${RUN}`)), `got ${(r2.data?.keys ?? []).length} keys`)
 
     // persistence: with a conversation_id the turn + tool steps are saved
