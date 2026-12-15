@@ -36,7 +36,7 @@ import {
 } from '../lib/db'
 import { DEFAULT_CHAT_MODEL, extractText, extractUsage, runChat, type ChatMessage } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, recordUsage } from '../lib/ai-quota'
-import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY } from '../lib/ai-memory'
+import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY, autoExtractEnabled } from '../lib/ai-memory'
 import { publishEvent } from '../lib/events'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
@@ -187,7 +187,7 @@ app.post('/conversations/:id/messages', async (c) => {
     // Distill durable facts about the user every Nth turn (same cadence as /ai/chat)
     const turns = await listMessageRows(c.env.DB, conv.id, userId, 1000)
     const userTurns = turns.filter((m) => m.role === 'user').length
-    if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0) {
+    if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0 && autoExtractEnabled(c.env)) {
       const recent = turns.slice(-8).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
       const added = await extractMemories(c.env, userId, conv.id, recent)
       if (added > 0) {

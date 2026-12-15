@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.8.1', r.data?.version === '4.8.1', `got ${r.data?.version}`)
+  ok('version is 4.8.2', r.data?.version === '4.8.2', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.8.1', r.status === 200 && spec?.info?.version === '4.8.1', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.8.2', r.status === 200 && spec?.info?.version === '4.8.2', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -796,7 +796,7 @@ async function main() {
     }
     // 5. version
     r = await req('GET', '/')
-    ok('version is 4.8.1', r.data?.version === '4.8.1', `got ${r.data?.version}`)
+    ok('version is 4.8.2', r.data?.version === '4.8.2', `got ${r.data?.version}`)
 
     /* -- 26. v4.7.3: persistent AI conversations, the one-call way -- */
     console.log('— AI conversations (v4.7.3)')

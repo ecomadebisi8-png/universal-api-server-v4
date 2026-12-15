@@ -35,6 +35,7 @@ import { DEFAULT_CHAT_MODEL, extractText, extractUsage, isKnownChatModel, runCha
 import { checkQuota, ensureAiUsageTable, recordUsage } from '../lib/ai-quota'
 import { buildChatContext } from '../lib/ai-memory'
 import { enabledTools, executeTool, TOOL_CATALOG, routeIntent, looksMeta, composeAnswer, type ToolContext } from '../lib/ai-tools'
+import { externalEnabled, externalChat, externalModel } from '../lib/ai-external'
 import { getConversationRow, insertMessageRow, ensureAuthTablesOnce, getUserById } from '../lib/db'
 import { publishEvent } from '../lib/events'
 
@@ -220,7 +221,16 @@ export async function agentHandler(c: any) {
 
   let finalText = ''
   const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
-  const agentModel = body?.model && isKnownChatModel(body.model) ? body.model : DEFAULT_CHAT_MODEL
+  // v4.8.2: a smarter model lives one env var away (any OpenAI-compatible provider)
+  const useExternal = externalEnabled(c.env as any)
+  const agentModel = useExternal
+    ? externalModel(c.env as any)
+    : (body?.model && isKnownChatModel(body.model) ? body.model : DEFAULT_CHAT_MODEL)
+  /** One model turn: the external provider when configured, else the LoRA. */
+  async function think(messages: any[], maxTokens = 1024) {
+    if (useExternal) return externalChat(c.env as any, messages, { max_tokens: maxTokens, temperature: 0.3 })
+    return runChat(c.env.AI, { messages, model: agentModel, max_tokens: maxTokens, temperature: 0.3 })
+  }
 
   /** Run a tool and record it. */
   async function runTool(name: string, args: Record<string, unknown>) {
@@ -248,7 +258,7 @@ export async function agentHandler(c: any) {
     if (routerHandled && steps.length > 0) {
       break
     }
-    const result = await runChat(c.env.AI, { messages: wire, model: agentModel, max_tokens: 1024, temperature: 0.3 })
+    const result = await think(wire)
     const usage = extractUsage(result)
     usageTotal.prompt_tokens += usage.prompt_tokens
     usageTotal.completion_tokens += usage.completion_tokens
@@ -287,10 +297,7 @@ export async function agentHandler(c: any) {
   } else if (looksMeta(finalText)) {
     // meta-talk with no successful tool behind it: ask once for a real answer
     try {
-      const retry = await runChat(c.env.AI, {
-        messages: [...wire, { role: 'system', content: 'Answer the user directly in plain words. No JSON, no talk about tools.' }],
-        model: agentModel, max_tokens: 1024, temperature: 0.3,
-      })
+      const retry = await think([...wire, { role: 'system', content: 'Answer the user directly in plain words. No JSON, no talk about tools.' }])
       const ru = extractUsage(retry)
       usageTotal.prompt_tokens += ru.prompt_tokens
       usageTotal.completion_tokens += ru.completion_tokens

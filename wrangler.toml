@@ -81,6 +81,17 @@ BREVO_SENDER_NAME = "Universal API Server"
 # AI_AGENT_MAX_STEPS          → how many tool round-trips one request may use (1–8)
 # per-group switches (each "false" hides its group from the model):
 AI_TOOLS_ENABLED = "true"
+# v4.8.2: memory stores ONLY what you explicitly asked to remember
+# (POST /api/v1/ai/memory). "true" = also learn from conversations again.
+AI_MEMORY_AUTO_EXTRACT = "false"
+# v4.8.2: a smarter model lives one env var away — point at any
+# OpenAI-compatible provider (OpenRouter, Groq, OpenAI, your own vLLM):
+#   EXTERNAL_AI_ENABLED  = "true"
+#   EXTERNAL_AI_BASE_URL = "https://openrouter.ai/api/v1"
+#   EXTERNAL_AI_API_KEY  = secret (wrangler secret put)
+#   EXTERNAL_AI_MODEL    = "meta-llama/llama-3.3-70b-instruct"
+# Off by default. Non-streamed chat + the agent then run on that model;
+# streaming stays on the LoRA. Your billing, your key, your choice.
 # v4.8.1: a normal chat may run the agent core by sending {agent:true}
 # (the console's Agent-mode toggle). "false" = plain chat, no tools ever.
 AI_CHAT_TOOLS_ENABLED = "true"

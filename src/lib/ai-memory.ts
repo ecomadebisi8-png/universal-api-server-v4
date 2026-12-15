@@ -25,6 +25,13 @@ import { insertMemoryRow, listMemoryRows, listMessageRows, type MemoryRow } from
 export const CONTEXT_MESSAGES = 20
 /** Auto-extract durable facts every N user messages in a conversation. */
 export const MEMORY_EXTRACT_EVERY = 4
+
+/** Auto-distillation of facts is OFF by default (v4.8.2): memory stores what
+    the USER explicitly asked to remember (POST /api/v1/ai/memory). Set
+    AI_MEMORY_AUTO_EXTRACT=true to also learn from conversations. */
+export function autoExtractEnabled(env: { AI_MEMORY_AUTO_EXTRACT?: string }): boolean {
+  return env.AI_MEMORY_AUTO_EXTRACT === 'true'
+}
 /** Small instruction-following model used for extraction (cheap, JSON-reliable). */
 export const EXTRACT_MODEL = '@cf/ibm-granite/granite-4.0-h-micro'
 

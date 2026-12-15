@@ -81,6 +81,13 @@ export type Bindings = {
   AI_CHAT_TOOLS_ENABLED?: string
   /** v4.8.1: admins never hit an AI quota wall */
   AI_QUOTA_ADMIN_UNLIMITED?: string
+  /** v4.8.2: let conversations auto-distill memory facts (off by default) */
+  AI_MEMORY_AUTO_EXTRACT?: string
+  /** v4.8.2: optional external provider (OpenRouter-compatible) for a smarter model */
+  EXTERNAL_AI_ENABLED?: string
+  EXTERNAL_AI_BASE_URL?: string
+  EXTERNAL_AI_API_KEY?: string
+  EXTERNAL_AI_MODEL?: string
   AI_AGENT_MAX_STEPS?: string
   AI_TOOL_KEYS_ENABLED?: string
   AI_TOOL_DATA_ENABLED?: string

@@ -30,7 +30,8 @@ import {
 } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, getDailyUsage, recordUsage } from '../lib/ai-quota'
 import { agentHandler } from './ai-agent'
-import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY } from '../lib/ai-memory'
+import { externalEnabled, externalChat, externalModel } from '../lib/ai-external'
+import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY, autoExtractEnabled } from '../lib/ai-memory'
 import { getConversationRow, insertMessageRow, listMessageRows } from '../lib/db'
 import { publishEvent } from '../lib/events'
 
@@ -227,7 +228,7 @@ app.post('/chat', async (c) => {
               // Every Nth turn, distill durable facts about the user.
               const turns = await listMessageRows(env.DB, convId, userId, 1000)
               const userTurns = turns.filter((m) => m.role === 'user').length
-              if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0) {
+              if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0 && autoExtractEnabled(c.env)) {
                 const recent = turns.slice(-8).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
                 const added = await extractMemories(env, userId, convId, recent)
                 if (added > 0) {
@@ -250,13 +251,23 @@ app.post('/chat', async (c) => {
       })
     }
 
-    const result = await runChat(c.env.AI, { ...opts, stream: false })
-    const usage = extractUsage(result)
-    await recordUsage(c.env.DB, who.keyId, who.userId, usage)
-    const reply = extractText(result)
-    await publishEvent(c.env.DB, who.userId, 'ai.request', {
-      model: opts.model ?? DEFAULT_CHAT_MODEL, stream: false, usage, conversation_id: conversationId,
-    })
+    // v4.8.2: when an external provider is configured, non-streamed chat runs on
+        // that (smarter) model; the LoRA keeps streaming until a stream-capable
+        // provider path is added.
+        let result: unknown
+        let usedModel = opts.model ?? DEFAULT_CHAT_MODEL
+        if (externalEnabled(c.env)) {
+          result = await externalChat(c.env, contextMessages, { max_tokens: opts.max_tokens, temperature: opts.temperature })
+          usedModel = externalModel(c.env)
+        } else {
+          result = await runChat(c.env.AI, { ...opts, stream: false })
+        }
+        const usage = extractUsage(result)
+        await recordUsage(c.env.DB, who.keyId, who.userId, usage)
+        const reply = extractText(result)
+        await publishEvent(c.env.DB, who.userId, 'ai.request', {
+          model: usedModel, stream: false, usage, conversation_id: conversationId,
+        })
 
     if (conversationId && who.userId) {
       if (lastUserMessage) await insertMessageRow(c.env.DB, conversationId, who.userId, 'user', lastUserMessage.content)
@@ -265,7 +276,7 @@ app.post('/chat', async (c) => {
       // Every Nth turn, distill durable facts about the user (background).
       const turns = await listMessageRows(c.env.DB, conversationId, who.userId, 1000)
       const userTurns = turns.filter((m) => m.role === 'user').length
-      if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0) {
+      if (userTurns > 0 && userTurns % MEMORY_EXTRACT_EVERY === 0 && autoExtractEnabled(c.env)) {
         const recent = turns.slice(-8).map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
         const added = await extractMemories(c.env, who.userId, conversationId, recent)
         if (added > 0) {

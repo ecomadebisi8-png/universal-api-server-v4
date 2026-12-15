@@ -52,6 +52,25 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
+## [4.8.2] — 2026-12-15 · memory discipline + a smarter model one var away · 248/249 live
+
+**Memory stores only what you tell it to remember.** Auto-distillation
+(learning facts from conversations every 4th turn) is now OFF by default —
+`AI_MEMORY_AUTO_EXTRACT=true` brings it back. Memory facts are stored when
+YOU say "remember that…" (POST /api/v1/ai/memory) or add one in the console,
+and those facts still ride along in every chat.
+
+**A smarter model, one var away.** The account can only run the small LoRA,
+so v4.8.2 adds an optional external provider (OpenRouter-compatible):
+`EXTERNAL_AI_ENABLED=true` + `EXTERNAL_AI_BASE_URL` + the `EXTERNAL_AI_API_KEY`
+secret + `EXTERNAL_AI_MODEL` (e.g. `meta-llama/llama-3.3-70b-instruct` on
+OpenRouter). Non-streamed chat and the agent then run on THAT model — real
+70B-class reasoning, your key, your billing. Off by default; streaming stays
+on the LoRA until a stream-capable provider path is added.
+
+**Tests:** 248/249 (unchanged; the single miss is still the known
+client-side WebSocket 1006 flake, healthy in isolation).
+
 ## [4.8.1] — 2026-12-15 · the agent that answers with real data · 248/249 live
 
 **Fixes for the failures found in the first console session** (the model
