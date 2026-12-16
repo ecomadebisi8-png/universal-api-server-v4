@@ -4,7 +4,7 @@
 
 ### The whole server, explained — every endpoint, every feature, how to use it
 
-**v4.8.3 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
+**v4.8.5 · Hono + TypeScript + Cloudflare Workers + D1 + Workers AI + Durable Objects**
 
 Live: **[universal-api-server-v4.ecomadebisi8-94e.workers.dev](https://universal-api-server-v4.ecomadebisi8-94e.workers.dev)**
 Test UI: **[Test console](https://ecomadebisi8-png.github.io/universal-api-server-v4/test-ui/index.html)** (pages: index, status, auth, api-keys, sandbox, database, ai, apps, webhooks, events, admin, profile, rooms). The Turnstile challenge has its own page (`test-ui/turnstile.html`) that is deliberately not in the nav: register/login/forgot redirect there, solve, and come back automatically to finish the action.

@@ -52,7 +52,68 @@ maintenance switch. Fifth v4 feature release after the v4.1 identity work.
 
 ---
 
-## [4.8.3] — 2026-12-15 · the smarter model is LIVE: Groq gpt-oss-120b · 248/249 live
+## [4.8.5] — 2026-12-16 · the agent runs several tools, heals itself, and never hides an error · 254/255 live
+
+**Multi-tool turns.** One message can drive several tools — the router maps
+EVERY clear intent ("list my api keys and tell me my ai quota" → both calls),
+and the model protocol now explicitly allows several JSON calls per reply
+(one per line or a JSON array). Live proof: the answer carries BOTH the real
+key list and the real quota numbers, in order.
+
+**Self-healing chains.** When a tool declares a follow-up it runs immediately
+in the same answer — a wrong key id no longer dead-ends: the failure is
+reported AND your real keys are listed right there so you can retry without
+asking twice. Live proof: `revoke the key with id deadbeef99` →
+`⚙ revoke_api_key → failed` + the real key list + "⚠ revoke_api_key failed:
+revoke miss — No key with that id for this user."
+
+**New tools.**
+- `verify_api_key` — "is key 4a99e0d5 real?" → its details (name, class,
+  permissions, last used, revoked), never touching anything. A miss
+  self-heals into the key list too.
+- `who_am_i` — "who am i?" → the caller's own email/identity, the key in
+  use, and their admin level. ("what can you see about me")
+
+**A wrong key id now works.** `revoke key <id>` accepts the 8-char id the
+answers display (resolved by unique prefix), so the id you SEE is the id you
+can use. Live proof: `revoke key e7925e9a` → revoked, and the key list is
+really empty afterwards.
+
+**The admin group is now gated per caller.** `enabledTools()` and
+`GET /ai/tools` build the catalog FOR THE CALLER: the `admin` group exists
+only for admins (owner/admin/readonly via the same ADMIN_EMAILS + admins
+table the routes trust). A normal user's catalog doesn't contain them —
+they can't see or call what they can't see. The agent handler gains the
+caller's email for level checks. Kill switches: `AI_TOOL_ADMIN_ENABLED`,
+`AI_TOOL_IDENTITY_ENABLED`.
+
+**Tests:** 254/255 (6 new asserts: two-tool turn, both real values,
+self-heal chain, loud failure, who_am_i, verify without touching).
+The single miss is still the known client-side WebSocket 1006 flake.
+
+## [4.8.3] — 2026-12-15 · the smart model has a safety net + a model list you can actually pick · 248/249 live
+
+**Automatic fallback.** If the smart provider is down, rate-limited or
+rejects a request, the server quietly falls back to the local LoRA instead
+of erroring — the response says so (`fallback: "local"`, shown in the
+console as "⚠ the smart model was unavailable, the local one answered").
+Live proof: a deliberately broken model id produced a normal LoRA answer
+instead of a 500. `EXTERNAL_AI_FALLBACK=false` surfaces the error instead.
+
+**The model catalog is honest now.** `GET /ai/models` lists the provider's
+real models (marked `provider: external`, with `active` for the one in use)
+plus the LoRA, and reports `default_chat_model`. The console dropdown offers
+those real models instead of the dead `@cf/*` ids that silently fell back.
+
+**Key ids you can use.** Agent answers show each key's id (8-char form) and
+a "revoke key <id>" tip, create answers carry the new key's id for later, and
+every failed step is reported to the user ("⚠ tool failed — reason")
+instead of being swallowed.
+
+**Tests:** 248/249 — the whole suite's AI sections exercise the Groq path
+and pass; the single miss is still the known client-side WebSocket 1006 flake.
+
+## [4.8.4] — 2026-12-15 · the smarter model is LIVE: Groq gpt-oss-120b · 248/249 live
 
 **Groq is connected and serving.** `EXTERNAL_AI_ENABLED=true` +
 `EXTERNAL_AI_BASE_URL=https://api.groq.com/openai/v1` + the
