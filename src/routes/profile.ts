@@ -19,7 +19,7 @@ import {
   avatarTypeAllowed,
   AVATAR_MAX_BYTES,
 } from '../lib/b2'
-import { getUserProfile, setUserAvatar } from '../lib/db'
+import { getUserProfile, setUserAvatar, getUserBiodata, updateUserBiodata } from '../lib/db'
 import { publishEvent } from '../lib/events'
 import { jwtAuth } from '../middleware/auth'
 
@@ -45,13 +45,36 @@ app.get('/me', async (c) => {
   if (!user) return c.json({ error: 'Invalid or expired token' }, 401)
   const row = await getUserProfile(c.env.DB, user.sub)
   const avatar = row?.avatar_url ?? null
+  const biodata = await getUserBiodata(c.env.DB, user.sub)
   return c.json({
     status: 'ok',
     user: { id: user.sub, email: user.email, role: user.role ?? 'user' },
     avatar_url: avatar,
     avatar_display_url: await displayUrlFor(c.env, avatar),
     created_at: row?.created_at ?? null,
+    // v4.8.6: the account biodata (name, age, bio, …) — all optional
+    biodata: biodata ?? {},
   })
+})
+
+/** v4.8.6: save the caller's biodata. Only the fields present are written. */
+app.patch('/me', async (c) => {
+  const user = c.get('user')
+  if (!user) return c.json({ error: 'Invalid or expired token' }, 401)
+  if (c.env.ACCOUNT_BIODATA_ENABLED === 'false') {
+    return c.json({ error: 'Account biodata is disabled on this server' }, 403)
+  }
+  const body = await c.req.json().catch(() => null)
+  if (!body || typeof body !== 'object') return c.json({ error: 'invalid_body' }, 400)
+  const allowed = new Set(['display_name', 'age', 'bio', 'location', 'occupation', 'phone', 'website', 'birthday', 'pronouns'])
+  const patch: Record<string, unknown> = {}
+  for (const key of allowed) {
+    if (key in (body as Record<string, unknown>)) patch[key] = (body as Record<string, unknown>)[key]
+  }
+  if (Object.keys(patch).length === 0) return c.json({ error: 'Nothing to save' }, 400)
+  await updateUserBiodata(c.env.DB, user.sub, patch as never)
+  const saved = await getUserBiodata(c.env.DB, user.sub)
+  return c.json({ status: 'ok', saved: true, biodata: saved ?? {} })
 })
 
 /** Fresh signed read url — call this when a previous display url expires. */

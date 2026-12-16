@@ -124,8 +124,37 @@
           </div>
         </div>
 
-        <!-- Delete account -->
-        <div class="card">
+        <!-- Profile / biodata (v4.8.6) -->
+                <div class="card">
+                  <div class="card-title">🧑 Your profile</div>
+                  <div class="card-desc">GET / PATCH /api/v1/profile/me — your details. The AI agent reads them to answer "what is my name / age / email", and your friends see them. Every field is optional, and nothing here is public to other users.</div>
+                  <div class="row">
+                    <div class="field" style="flex:1"><label for="pd-name">Display name</label><input class="input" id="pd-name" placeholder="Temiloluwa Adebisi"></div>
+                    <div class="field" style="width:110px"><label for="pd-age">Age</label><input class="input" id="pd-age" type="number" min="0" max="130" placeholder="18"></div>
+                  </div>
+                  <div class="field"><label for="pd-bio">Bio</label><textarea class="input" id="pd-bio" rows="2" placeholder="Nigerian aspiring software developer, learning AI + Cloudflare…"></textarea></div>
+                  <div class="row">
+                    <div class="field" style="flex:1"><label for="pd-location">Location</label><input class="input" id="pd-location" placeholder="Lagos, Nigeria"></div>
+                    <div class="field" style="flex:1"><label for="pd-occupation">Occupation</label><input class="input" id="pd-occupation" placeholder="Student / developer"></div>
+                  </div>
+                  <div class="row">
+                    <div class="field" style="flex:1"><label for="pd-pronouns">Pronouns</label><input class="input" id="pd-pronouns" placeholder="he/him"></div>
+                    <div class="field" style="flex:1"><label for="pd-birthday">Birthday</label><input class="input" id="pd-birthday" placeholder="2008-04-08"></div>
+                  </div>
+                  <div class="row">
+                    <div class="field" style="flex:1"><label for="pd-website">Website</label><input class="input" id="pd-website" placeholder="https://…"></div>
+                    <div class="field" style="flex:1"><label for="pd-phone">Phone</label><input class="input" id="pd-phone" placeholder="+234… (private — only you and the agent see it)"></div>
+                  </div>
+                  <div class="row" style="margin-top:6px">
+                    <button class="btn" style="flex:none" onclick="saveProfile()">Save profile</button>
+                    <button class="btn ghost" style="flex:none" onclick="loadProfile()">Reload</button>
+                    <span class="grow"></span>
+                    <span class="hint" id="profile-state"></span>
+                  </div>
+                </div>
+
+                <!-- Delete account -->
+                <div class="card">
           <div class="card-title">⚠️ Delete account</div>
           <div class="card-desc">DELETE /api/v1/auth/account — password confirm, then a cascade erases keys, sessions, conversations, webhooks and admin grants. Owners are refused (the server cannot lock itself out).</div>
           <div class="field"><label>Confirm with your password</label><input class="input" id="da-password" type="text"></div>
@@ -468,6 +497,49 @@
       })
 
       /* -- v4.1: self-serve account deletion -- */
+  /* v4.8.6: the profile / biodata card — read + save the caller's details */
+  async function loadProfile() {
+    if (!Store.token) return toast('err', 'No session', 'Login on the Auth page first')
+    const r = await api('GET', '/api/v1/profile/me')
+    consoleLog('auth', 'GET', '/api/v1/profile/me', r)
+    if (r.status !== 200) return toast('err', 'Could not load your profile', r.data?.error ?? '')
+    const b = r.data?.biodata ?? {}
+    document.getElementById('pd-name').value = b.display_name ?? ''
+    document.getElementById('pd-age').value = b.age ?? ''
+    document.getElementById('pd-bio').value = b.bio ?? ''
+    document.getElementById('pd-location').value = b.location ?? ''
+    document.getElementById('pd-occupation').value = b.occupation ?? ''
+    document.getElementById('pd-pronouns').value = b.pronouns ?? ''
+    document.getElementById('pd-birthday').value = b.birthday ?? ''
+    document.getElementById('pd-website').value = b.website ?? ''
+    document.getElementById('pd-phone').value = b.phone ?? ''
+    document.getElementById('profile-state').textContent = 'loaded — the agent can already answer questions about these'
+  }
+
+  async function saveProfile() {
+    if (!Store.token) return toast('err', 'No session', 'Login on the Auth page first')
+    const body = {
+      display_name: document.getElementById('pd-name').value.trim(),
+      age: Number(document.getElementById('pd-age').value) || 0,
+      bio: document.getElementById('pd-bio').value.trim(),
+      location: document.getElementById('pd-location').value.trim(),
+      occupation: document.getElementById('pd-occupation').value.trim(),
+      pronouns: document.getElementById('pd-pronouns').value.trim(),
+      birthday: document.getElementById('pd-birthday').value.trim(),
+      website: document.getElementById('pd-website').value.trim(),
+      phone: document.getElementById('pd-phone').value.trim(),
+    }
+    const r = await api('PATCH', '/api/v1/profile/me', body)
+    consoleLog('auth', 'PATCH', '/api/v1/profile/me', r)
+    if (r.status === 200) {
+      document.getElementById('profile-state').textContent = 'saved'
+      toast('ok', 'Profile saved', 'The AI now knows your details — try “who am i” in the agent')
+    } else {
+      document.getElementById('profile-state').textContent = 'save failed'
+      toast('err', 'Save failed', r.data?.error ?? '')
+    }
+  }
+
   async function deleteAccount() {
     const password = g('da-password')
     if (!password) return toast('err', 'Missing password', 'Confirm with your password first')

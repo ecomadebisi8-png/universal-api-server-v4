@@ -54,6 +54,41 @@ export function buildMemorySystemPrompt(memories: MemoryRow[]): string | null {
  * Full context for a chat: memory system prompt + prior turns of this
  * conversation (oldest first). The caller's fresh messages go last.
  */
+/** v4.8.6: a system-prompt line describing the caller's saved biodata
+    (name, age, bio…), so the model can answer "what is my name / gmail".
+    Gated by AI_PROFILE_CONTEXT_ENABLED (default on) and ACCOUNT_BIODATA_ENABLED.
+    Returns null when there is nothing to say. */
+export async function buildProfileContext(
+  db: D1Database,
+  userId: string,
+  env: { AI_PROFILE_CONTEXT_ENABLED?: string; ACCOUNT_BIODATA_ENABLED?: string } = {}
+): Promise<string | null> {
+  if (!userId) return null
+  if (env.AI_PROFILE_CONTEXT_ENABLED === 'false') return null
+  if (env.ACCOUNT_BIODATA_ENABLED === 'false') return null
+  let row: any = null
+  try {
+    row = await db.prepare(
+      `SELECT email, display_name, age, bio, location, occupation, pronouns, birthday, website
+       FROM users WHERE id = ? LIMIT 1`
+    ).bind(userId).first()
+  } catch {
+    return null // biodata columns not migrated yet
+  }
+  if (!row) return null
+  const facts: string[] = []
+  facts.push(`email ${row.email}`)
+  if (row.display_name) facts.push(`goes by ${row.display_name}`)
+  if (row.age) facts.push(`${row.age} years old`)
+  if (row.pronouns) facts.push(`pronouns ${row.pronouns}`)
+  if (row.location) facts.push(`based in ${row.location}`)
+  if (row.occupation) facts.push(`a ${row.occupation}`)
+  if (row.bio) facts.push(`about them: ${String(row.bio).slice(0, 400)}`)
+  if (row.birthday) facts.push(`birthday ${row.birthday}`)
+  if (row.website) facts.push(`website ${row.website}`)
+  return `About the user you are talking to (their own saved profile — use it to personalise, never invent facts beyond it): ${facts.join('; ')}.`
+}
+
 export async function buildChatContext(
   db: D1Database,
   userId: string,

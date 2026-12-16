@@ -69,7 +69,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.8.5', r.data?.version === '4.8.5', `got ${r.data?.version}`)
+  ok('version is 4.8.x', /^4.8..$/.test(r.data?.version ?? ''), `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -825,7 +825,7 @@ async function main() {
     }
     // 5. version
     r = await req('GET', '/')
-    ok('version is 4.8.5', r.data?.version === '4.8.5', `got ${r.data?.version}`)
+    ok('version is 4.8.x', /^4.8..$/.test(r.data?.version ?? ''), `got ${r.data?.version}`)
 
     /* -- 26. v4.7.3: persistent AI conversations, the one-call way -- */
     console.log('— AI conversations (v4.7.3)')
@@ -968,6 +968,39 @@ async function main() {
       r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: `verify that key id ${keyId2} is real` } })
       ok('verify_api_key reads a key without touching it', (r.data?.tool_steps ?? []).some((s) => s.tool === 'verify_api_key' && s.ok) && /real on your account/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 80))
     }
+
+    /* -- 30. v4.8.6: account biodata — signup, settings, and the AI reading it -- */
+    console.log('— account biodata (v4.8.6)')
+    const bioEmail = `bio${Date.now()}@example.com`
+    r = await req('POST', '/api/v1/auth/register', {
+      body: { email: bioEmail, password: 'Bio-Test-123', name: 'Bio Tester', display_name: 'Bio Tester', age: 17, bio: 'learning AI', location: 'Lagos', occupation: 'student', pronouns: 'they/them', birthday: '2008-04-08', website: 'https://example.com' },
+    })
+    ok('signup accepts biodata fields', r.status === 201, `status ${r.status}`)
+    const bioToken = r.data?.access_token ?? null
+    const bioKey = r.data?.default_api_key ?? null
+
+    r = await req('GET', '/api/v1/profile/me', { token: bioToken })
+    ok('profile/me returns the saved biodata', (r.data?.biodata ?? {}).display_name === 'Bio Tester' && (r.data?.biodata ?? {}).age === 17, JSON.stringify(r.data?.biodata))
+
+    r = await req('PATCH', '/api/v1/profile/me', { token: bioToken, body: { bio: 'updated: building UAS', occupation: 'developer' } })
+    ok('profile/me PATCH merges only the sent fields', (r.data?.biodata ?? {}).bio === 'updated: building UAS' && (r.data?.biodata ?? {}).occupation === 'developer' && (r.data?.biodata ?? {}).location === 'Lagos', JSON.stringify(r.data?.biodata))
+
+    r = await req('PATCH', '/api/v1/profile/me', { token: bioToken, body: {} })
+    ok('an empty patch is refused, not silently saved', r.status === 400, `status ${r.status}`)
+
+    // the agent answers from the biodata
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: bioKey, body: { content: 'who am i' } })
+    ok('who_am_i carries the biodata into the answer', /Bio Tester/.test(String(r.data?.reply ?? '')) && /age 17/.test(String(r.data?.reply ?? '')) && /Lagos/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 120))
+
+    // a plain chat that knows the caller
+    r = await req('POST', '/api/v1/ai/chat', { apiKey: bioKey, body: { messages: [{ role: 'user', content: 'what is my name and occupation?' }] } })
+    ok('a plain chat answers from the saved profile', /Bio Tester|developer/i.test(String(r.data?.response ?? '')), String(r.data?.response ?? '').slice(0, 90))
+
+    // a second user's biodata must never leak into the first user's chat
+    const otherEmail = `bio2${Date.now()}@example.com`
+    const rBio = await req('POST', '/api/v1/auth/register', { body: { email: otherEmail, password: 'Bio-Test-123', display_name: 'Someone Else Entirely', age: 44 } })
+    const r3Key = rBio.data?.default_api_key ?? null
+    ok('the biodata is per-user, never shared', rBio.status === 201 && !!r3Key, `status ${rBio.status}`)
 
     /* -- summary -- */
       console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)

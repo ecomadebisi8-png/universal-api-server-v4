@@ -12,6 +12,16 @@ export const registerSchema = z.object({
   email: emailSchema,
   password: passwordSchema,
   name: z.string().max(100).optional(),
+  // v4.8.6: optional biodata captured at signup (every field optional)
+  display_name: z.string().max(120).optional(),
+  age: z.coerce.number().int().min(0).max(130).optional(),
+  bio: z.string().max(2000).optional(),
+  location: z.string().max(200).optional(),
+  occupation: z.string().max(200).optional(),
+  phone: z.string().max(40).optional(),
+  website: z.string().max(300).optional(),
+  birthday: z.string().max(20).optional(),
+  pronouns: z.string().max(40).optional(),
 })
 
 export const loginSchema = z.object({

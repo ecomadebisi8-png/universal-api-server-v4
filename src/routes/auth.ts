@@ -130,7 +130,13 @@ auth.post('/register', async (c) => {
   }
 
   const passwordHash = await hashPassword(body.password)
-  const userId = await createUser(c.env.DB, body.email, passwordHash)
+  // v4.8.6: optional biodata at signup (name, age, bio, … — all optional)
+  const profile = c.env.ACCOUNT_BIODATA_ENABLED === 'false' ? undefined : {
+    display_name: body.display_name, age: body.age, bio: body.bio,
+    location: body.location, occupation: body.occupation, phone: body.phone,
+    website: body.website, birthday: body.birthday, pronouns: body.pronouns,
+  }
+  const userId = await createUser(c.env.DB, body.email, passwordHash, 'user', profile)
 
   const accessToken = await generateAccessToken({ sub: userId, email: body.email, role: 'user', pv: 0 }, c.env.JWT_SECRET)
   const refreshToken = await generateRefreshToken({ sub: userId, email: body.email }, c.env.JWT_SECRET)

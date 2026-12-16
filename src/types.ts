@@ -92,6 +92,10 @@ export type Bindings = {
   AI_TOOL_KEYS_ENABLED?: string
   /** who_am_i — the caller's own identity + admin level */
   AI_TOOL_IDENTITY_ENABLED?: string
+  /** v4.8.6: the account biodata feature (name/age/bio/…). false = off. */
+  ACCOUNT_BIODATA_ENABLED?: string
+  /** v4.8.6: let the AI see the caller's biodata in chats. false = off. */
+  AI_PROFILE_CONTEXT_ENABLED?: string
   /** the hidden admin-only tool group (never visible to normal users) */
   AI_TOOL_ADMIN_ENABLED?: string
   AI_TOOL_DATA_ENABLED?: string

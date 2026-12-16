@@ -107,6 +107,10 @@ AI_QUOTA_ADMIN_UNLIMITED = "true"
 AI_AGENT_MAX_STEPS = "4"
 AI_TOOL_KEYS_ENABLED = "true"
 AI_TOOL_IDENTITY_ENABLED = "true"
+# v4.8.6: account biodata (name/age/bio/…) — saved in settings, read by the agent
+ACCOUNT_BIODATA_ENABLED = "true"
+# v4.8.6: let the AI see the caller's biodata in chats ("what is my name?")
+AI_PROFILE_CONTEXT_ENABLED = "true"
 AI_TOOL_DATA_ENABLED = "true"
 AI_TOOL_CONVERSATIONS_ENABLED = "true"
 AI_TOOL_QUOTA_ENABLED = "true"

@@ -33,7 +33,7 @@ import { authOrApiKey } from '../middleware/auth'
 import { parseJson } from '../lib/request'
 import { DEFAULT_CHAT_MODEL, extractText, extractUsage, isKnownChatModel, runChat, type ChatMessage } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, recordUsage } from '../lib/ai-quota'
-import { buildChatContext } from '../lib/ai-memory'
+import { buildChatContext, buildProfileContext } from '../lib/ai-memory'
 import { enabledTools, executeTool, TOOL_CATALOG, routeIntents, parseToolRequests, looksMeta, composeAnswer, adminLevelOf, type ToolContext } from '../lib/ai-tools'
 import { externalEnabled, externalChat, externalModel, chatWithFallback } from '../lib/ai-external'
 import { getConversationRow, insertMessageRow, ensureAuthTablesOnce, getUserById } from '../lib/db'
@@ -206,13 +206,17 @@ export async function agentHandler(c: any) {
   }
 
   const { memoryPrompt, history } = await buildChatContext(c.env.DB, userId, conversationId)
+  const profilePrompt = await buildProfileContext(c.env.DB, userId, c.env)
+  // the caller's admin level, decided once: it filters the catalog they see
+  const callerAdminLevel = await adminLevelOf(c.env.DB, c.env as any, userId ?? '', (user as any)?.email)
   // The protocol instruction goes LAST among the system messages, closest to
   // the user's turn — this LoRA follows the instruction nearest the question
   // (verified live: first position lets the memory prompt derail it).
   const wire: ChatMessage[] = [
+    ...(profilePrompt ? [{ role: 'system' as const, content: profilePrompt }] : []),
     ...(memoryPrompt ? [{ role: 'system' as const, content: memoryPrompt }] : []),
     ...history,
-    { role: 'system', content: protocolPrompt(enabledTools(c.env as any).map((t) => t.function.name)) },
+    { role: 'system', content: protocolPrompt(enabledTools(c.env as any, callerAdminLevel).map((t) => t.function.name)) },
     ...(userText ? [{ role: 'user' as const, content: userText }] : []),
     ...incoming,
   ]

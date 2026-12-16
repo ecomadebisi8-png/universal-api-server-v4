@@ -31,7 +31,7 @@ import {
 import { checkQuota, ensureAiUsageTable, getDailyUsage, recordUsage } from '../lib/ai-quota'
 import { agentHandler } from './ai-agent'
 import { externalEnabled, externalChat, externalModel, externalChatModels, chatWithFallback } from '../lib/ai-external'
-import { buildChatContext, extractMemories, MEMORY_EXTRACT_EVERY, autoExtractEnabled } from '../lib/ai-memory'
+import { buildChatContext, buildProfileContext, extractMemories, MEMORY_EXTRACT_EVERY, autoExtractEnabled } from '../lib/ai-memory'
 import { getConversationRow, insertMessageRow, listMessageRows } from '../lib/db'
 import { publishEvent } from '../lib/events'
 
@@ -178,7 +178,9 @@ app.post('/chat', async (c) => {
 
   // Context: everything the server remembers (user facts) + prior turns.
   const { memoryPrompt, history } = await buildChatContext(c.env.DB, who.userId ?? '', conversationId)
+  const profilePrompt = await buildProfileContext(c.env.DB, who.userId ?? '', c.env)
   const contextMessages: ChatMessage[] = [
+    ...(profilePrompt ? [{ role: 'system' as const, content: profilePrompt }] : []),
     ...(memoryPrompt ? [{ role: 'system' as const, content: memoryPrompt }] : []),
     ...history,
     ...messages,

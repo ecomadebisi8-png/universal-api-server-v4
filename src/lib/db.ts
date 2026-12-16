@@ -86,6 +86,24 @@ export async function ensureAuthTables(db: D1Database) {
     // column already exists on a v3.2 database
   }
 
+  // v4.8.6 migration: account biodata (name, age, bio, …). Every field is
+  // optional; the AI can use them to answer "what is my name" and friends
+  // can see them. ALTER throws on an existing column → try/catch each.
+  const biodataColumns = [
+    `ALTER TABLE users ADD COLUMN display_name TEXT`,
+    `ALTER TABLE users ADD COLUMN age INTEGER`,
+    `ALTER TABLE users ADD COLUMN bio TEXT`,
+    `ALTER TABLE users ADD COLUMN location TEXT`,
+    `ALTER TABLE users ADD COLUMN occupation TEXT`,
+    `ALTER TABLE users ADD COLUMN phone TEXT`,
+    `ALTER TABLE users ADD COLUMN website TEXT`,
+    `ALTER TABLE users ADD COLUMN birthday TEXT`,
+    `ALTER TABLE users ADD COLUMN pronouns TEXT`,
+  ]
+  for (const ddl of biodataColumns) {
+    try { await db.prepare(ddl).run() } catch { /* column already exists */ }
+  }
+
   // v3.4 migrations: API keys gain a class (owner/standard) + an encrypted
   // plaintext column for the default key only (returned at login).
   try {
@@ -447,11 +465,30 @@ export async function bumpTokenVersion(db: D1Database, userId: string): Promise<
   return row?.token_version ?? 1
 }
 
-export async function createUser(db: D1Database, email: string, passwordHash: string, role = 'user'): Promise<string> {
-  const res = await db.prepare(
-    `INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?) RETURNING id`
-  ).bind(email, passwordHash, role).first<{ id: string }>()
-  return (res as { id: string }).id
+export type UserProfileInput = {
+  display_name?: string | null
+  age?: number | null
+  bio?: string | null
+  location?: string | null
+  occupation?: string | null
+  phone?: string | null
+  website?: string | null
+  birthday?: string | null
+  pronouns?: string | null
+}
+
+export async function createUser(db: D1Database, email: string, passwordHash: string, role = 'user', profile?: UserProfileInput): Promise<string> {
+  // v4.8.6: optional biodata captured at signup (every field optional)
+  const created = await db.prepare(
+    `INSERT INTO users (email, password_hash, role, display_name, age, bio, location, occupation, phone, website, birthday, pronouns)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
+  ).bind(
+    email, passwordHash, role,
+    profile?.display_name ?? null, profile?.age ?? null, profile?.bio ?? null,
+    profile?.location ?? null, profile?.occupation ?? null, profile?.phone ?? null,
+    profile?.website ?? null, profile?.birthday ?? null, profile?.pronouns ?? null
+  ).first<{ id: string }>()
+  return (created as { id: string }).id
 }
 
 export async function updateUserPassword(db: D1Database, userId: string, passwordHash: string) {
@@ -466,6 +503,45 @@ export async function getUserProfile(db: D1Database, userId: string): Promise<{ 
 /** Set or clear (null) the user's avatar URL. */
 export async function setUserAvatar(db: D1Database, userId: string, url: string | null) {
   await db.prepare(`UPDATE users SET avatar_url = ?, updated_at = datetime('now') WHERE id = ?`).bind(url, userId).run()
+}
+
+/** v4.8.6: read the caller's biodata (nulls for unset fields). */
+export async function getUserBiodata(db: D1Database, userId: string) {
+  return await db.prepare(
+    `SELECT display_name, age, bio, location, occupation, phone, website, birthday, pronouns
+     FROM users WHERE id = ?`
+  ).bind(userId).first<Record<string, string | number | null>>() ?? null
+}
+
+/** v4.8.6: merge the caller's biodata (only the fields present are written). */
+export async function updateUserBiodata(db: D1Database, userId: string, patch: UserProfileInput) {
+  const sets: string[] = []
+  const binds: unknown[] = []
+  const text = (v: unknown) => (v === null || v === undefined ? null : String(v).slice(0, 2000))
+  const age = (v: unknown) => {
+    const n = Number(v)
+    return Number.isFinite(n) && n >= 0 && n <= 130 ? Math.floor(n) : null
+  }
+  const fields: Array<[keyof UserProfileInput, (v: unknown) => unknown]> = [
+    ['display_name', (v) => text(v)?.slice(0, 120) ?? null],
+    ['age', age],
+    ['bio', text],
+    ['location', (v) => text(v)?.slice(0, 200) ?? null],
+    ['occupation', (v) => text(v)?.slice(0, 200) ?? null],
+    ['phone', (v) => text(v)?.slice(0, 40) ?? null],
+    ['website', (v) => text(v)?.slice(0, 300) ?? null],
+    ['birthday', (v) => text(v)?.slice(0, 20) ?? null],
+    ['pronouns', (v) => text(v)?.slice(0, 40) ?? null],
+  ]
+  for (const [key, coerce] of fields) {
+    if (key in patch) {
+      sets.push(`${key} = ?`)
+      binds.push(coerce(patch[key]))
+    }
+  }
+  if (sets.length === 0) return
+  binds.push(userId)
+  await db.prepare(`UPDATE users SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).bind(...binds).run()
 }
 
 /* -- Refresh tokens / sessions -- */

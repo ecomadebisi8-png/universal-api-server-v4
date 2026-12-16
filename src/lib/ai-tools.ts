@@ -37,7 +37,9 @@ import { publishEvent } from './events'
 
 export interface ToolEnv {
   DB: D1Database
-  AI_TOOLS_ENABLED?: string
+    AI_TOOLS_ENABLED?: string
+    /** v4.8.6: the caller's account biodata feature switch */
+    ACCOUNT_BIODATA_ENABLED?: string
   AI_TOOL_KEYS_ENABLED?: string
   /** who_am_i — the caller's own identity + admin level */
   AI_TOOL_IDENTITY_ENABLED?: string
@@ -287,21 +289,36 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
         }
       }
       case 'who_am_i': {
-        // the caller's own identity + admin level — no cross-user reads
-        const keyRow = await listApiKeyRows(ctx.env.DB, ctx.userId).then((rows) => rows.find((k: any) => String(k.id) === String(ctx.keyId)) ?? null)
-        const adminLevel = await adminLevelOf(ctx.env.DB, ctx.env, ctx.userId, ctx.email)
-        return {
-          ok: true,
-          content: clip({
-            email: ctx.email ?? null,
-            user_id: ctx.userId ?? null,
-            api_key: keyRow ? { id: keyRow.id, name: keyRow.name, key_class: keyRow.key_class, permissions: keyRow.permissions } : null,
-            admin: adminLevel,
-            note: 'This is what THIS caller owns — every tool runs as you and never crosses into another account.',
-          }),
-          summary: `identified the caller${ctx.email ? ` (${ctx.email})` : ''}`,
-        }
-      }
+              // the caller's own identity + admin level — no cross-user reads
+              const keyRow = await listApiKeyRows(ctx.env.DB, ctx.userId).then((rows) => rows.find((k: any) => String(k.id) === String(ctx.keyId)) ?? null)
+              const adminLevel = await adminLevelOf(ctx.env.DB, ctx.env, ctx.userId, ctx.email)
+              // v4.8.6: the biodata they saved (name, age, bio, …) — this is what
+              // lets the agent answer "what is my name / gmail / age"
+              const bio = ctx.env.ACCOUNT_BIODATA_ENABLED === 'false' ? null : await ctx.env.DB.prepare(
+                `SELECT email, display_name, age, bio, location, occupation, phone, website, birthday, pronouns
+                 FROM users WHERE id = ? LIMIT 1`
+              ).bind(ctx.userId).first().catch(() => null)
+              return {
+                ok: true,
+                content: clip({
+                  email: (bio as any)?.email ?? ctx.email ?? null,
+                  display_name: (bio as any)?.display_name ?? null,
+                  age: (bio as any)?.age ?? null,
+                  bio: (bio as any)?.bio ?? null,
+                  location: (bio as any)?.location ?? null,
+                  occupation: (bio as any)?.occupation ?? null,
+                  phone: (bio as any)?.phone ?? null,
+                  website: (bio as any)?.website ?? null,
+                  birthday: (bio as any)?.birthday ?? null,
+                  pronouns: (bio as any)?.pronouns ?? null,
+                  user_id: ctx.userId ?? null,
+                  api_key: keyRow ? { id: keyRow.id, name: keyRow.name, key_class: keyRow.key_class, permissions: keyRow.permissions } : null,
+                  admin: adminLevel,
+                  note: 'This is what THIS caller owns — every tool runs as you and never crosses into another account.',
+                }),
+                summary: `identified the caller${((bio as any)?.email || ctx.email) ? ` (${(bio as any)?.email ?? ctx.email})` : ''}`,
+              }
+            }
       case 'list_apps': {
         const rows = await listAppRows(ctx.env.DB, ctx.userId)
         return {
@@ -483,8 +500,18 @@ export function composeAnswer(steps: Array<{ tool: string; ok: boolean; summary:
         lines.push('That key is real on your account:')
         lines.push(`- ${data.name || 'unnamed'} (id ${String(data.id).slice(0, 8)}) — ${data.key_class || 'standard'} class, ${perms(data.permissions)}${data.last_used ? `, last used ${data.last_used}` : ', never used'}${data.revoked ? ', REVOKED' : ''}`)
       } else if (step.tool === 'who_am_i' && data) {
-        lines.push(`You are ${data.email || 'a signed-in caller'}${data.api_key ? `, using the key "${data.api_key.name || 'unnamed'}" (id ${String(data.api_key.id ?? '').slice(0, 8)}, ${data.api_key.key_class || 'standard'} class)` : ''}. Your level on this server: ${data.admin || 'none'}.`)
-        lines.push('Everything the agent does for you runs as you — it never reaches into another account.')
+              lines.push(`You are ${data.display_name ? `${data.display_name} — ` : ''}${data.email || 'a signed-in caller'}${data.api_key ? `, using the key "${data.api_key.name || 'unnamed'}" (id ${String(data.api_key.id ?? '').slice(0, 8)}, ${data.api_key.key_class || 'standard'} class)` : ''}. Your level on this server: ${data.admin || 'none'}.`)
+              const facts: string[] = []
+              if (data.age) facts.push(`age ${data.age}`)
+              if (data.pronouns) facts.push(data.pronouns)
+              if (data.location) facts.push(`in ${data.location}`)
+              if (data.occupation) facts.push(String(data.occupation))
+              if (data.bio) facts.push(`bio: ${String(data.bio).slice(0, 240)}`)
+              if (data.birthday) facts.push(`birthday ${data.birthday}`)
+              if (data.phone) facts.push(`phone on file`)
+              if (data.website) facts.push(`website ${data.website}`)
+              if (facts.length) lines.push(`On your profile: ${facts.join(' · ')}.`)
+              lines.push('Everything the agent does for you runs as you — it never reaches into another account.')
       } else if (step.tool === 'list_apps' && Array.isArray(data)) {
         lines.push(`You own ${data.length} app${data.length === 1 ? '' : 's'}:`)
         for (const a of data.slice(0, 12)) lines.push(`- ${a.name}${a.slug ? ` (${a.slug})` : ''}`)
