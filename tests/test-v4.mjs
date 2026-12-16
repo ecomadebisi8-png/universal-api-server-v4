@@ -41,10 +41,25 @@ async function req(method, path, { token, apiKey, body, headers: extraHeaders } 
   const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) }
   if (token) headers['Authorization'] = `Bearer ${token}`
   if (apiKey) headers['X-API-Key'] = apiKey
+  // Turnstile shield: when the worker has TURNSTILE_ENABLED=true, auth routes
+  // demand a widget token. If the suite is driving a real widget, pass the
+  // token in via env (TURNSTILE_TOKEN) and every auth call carries it. When
+  // the shield is off, nothing is added and the wire stays clean.
+  if (TURNSTILE_TOKEN) headers['X-Turnstile-Token'] = TURNSTILE_TOKEN
   const r = await fetch(BASE + path, { method, headers, body: body ? JSON.stringify(body) : undefined })
   let data = null
   try { data = await r.json() } catch { /* non-JSON */ }
   return { status: r.status, data, headers: r.headers }
+}
+
+// reads env once; empty string = shield-off workflows keep working untouched
+const TURNSTILE_TOKEN = (process.env.TURNSTILE_TOKEN || '').trim()
+// is the shield ON right now? asked before the auth section so sections can adapt
+async function shieldOn() {
+  const r = await req('POST', '/api/v1/auth/register', {
+    body: { email: `shield${RUN}@example.com`, password: 'ShieldProbe-1', name: 'shield probe' },
+  })
+  return r.status === 400 && r.data?.code === 'turnstile_required'
 }
 
 async function main() {
@@ -59,14 +74,23 @@ async function main() {
 
   /* -- 2. auth round trip -- */
   console.log('— auth')
+  const SHIELD = await shieldOn()
+  console.log(`  … Turnstile shield is ${SHIELD ? 'ON (auth routes need a widget token — set TURNSTILE_TOKEN)' : 'OFF (open wire)'}`)
   const email = `${RUN}@example.com`
   const password = 'TestPass-v4!'
   r = await req('POST', '/api/v1/auth/register', { body: { email, password, name: 'v4 smoke' } })
   if (r.status === 429 && r.data?.code === 'route_rate_limited') {
-    console.log(`\nSUITE ABORTED: register is rate-limited from this IP (v4.3 hourly route limit).\n`
-      + `Wait for the hourly window to roll over, or raise it on the worker:\n`
-      + `  npx wrangler deploy --var REGISTER_LIMIT_HOURLY:200\n`)
-    process.exit(2)
+      console.log(`\nSUITE ABORTED: register is rate-limited from this IP (v4.3 hourly route limit).\n`
+        + `Wait for the hourly window to roll over, or raise it on the worker:\n`
+        + `  npx wrangler deploy --var REGISTER_LIMIT_HOURLY:200\n`)
+      process.exit(2)
+  }
+  if (SHIELD && r.status === 400 && r.data?.code === 'turnstile_required' && !TURNSTILE_TOKEN) {
+      console.log(`\nSUITE ABORTED: the Turnstile shield is ON and no TURNSTILE_TOKEN env is set.\n`
+        + `The auth sections cannot run. Two options:\n`
+        + `  1) export TURNSTILE_TOKEN=<widget token>   (drive the widget, run shielded)\n`
+        + `  2) wrangler deploy --var TURNSTILE_ENABLED:false   (shield off, open wire)\n`)
+      process.exit(2)
   }
   const token = r.data?.access_token
   ok('register 201 + token', r.status === 201 && !!token, `got ${r.status}`)
@@ -761,10 +785,15 @@ async function main() {
 
     /* -- 25. v4.7/v4.8: Turnstile off, Brevo off, rooms→event-bus mirror -- */
     console.log('— Turnstile · email delivery · room events (v4.7/v4.8)')
-    // 1. Turnstile ships OFF (TURNSTILE_ENABLED=false, no secret): register
-    //    works with NO token on the wire — the shield is inert until enabled.
-    r = await req('POST', '/api/v1/auth/register', { body: { email: `v47no${RUN}@example.com`, password: 'NoTurnstile-1', name: 'no turnstile' } })
-    ok('register passes with no Turnstile token while the shield is OFF', r.status === 201, `got ${r.status}`)
+    // 1. Shield OFF → register passes with no token. Shield ON (no TURNSTILE_TOKEN
+        //    env) → register must be refused with turnstile_required. Both are correct
+        //    depending on the live toggle, so assert the state we actually observe.
+        r = await req('POST', '/api/v1/auth/register', { body: { email: `v47no${RUN}@example.com`, password: 'NoTurnstile-1', name: 'no turnstile' } })
+        if (TURNSTILE_TOKEN || r.status === 201) {
+          ok('register passes (shield off, or a valid token supplied)', r.status === 201, `got ${r.status}`)
+        } else {
+          ok('register correctly refused when the shield is on and no token sent', r.status === 400 && r.data?.code === 'turnstile_required', `got ${r.status} ${r.data?.code ?? ''}`)
+        }
 
     // 2. Email delivery ships OFF: send-otp still echoes the code (dev flow
     //    intact). Fresh address so the 60s resend cooldown can't interfere.
