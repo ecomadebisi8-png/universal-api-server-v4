@@ -54,7 +54,7 @@ async function main() {
   console.log('— health & version')
   let r = await req('GET', '/')
   ok('health 200', r.status === 200)
-  ok('version is 4.8.4', r.data?.version === '4.8.4', `got ${r.data?.version}`)
+  ok('version is 4.8.5', r.data?.version === '4.8.5', `got ${r.data?.version}`)
   ok('db connected', r.data?.db === 'connected', JSON.stringify(r.data?.db))
 
   /* -- 2. auth round trip -- */
@@ -151,7 +151,7 @@ async function main() {
   ok('events stream needs auth → 401', r.status === 401, `got ${r.status}`)
   r = await req('GET', '/openapi.json')
   const spec = r.data
-  ok('spec public 200 + version 4.8.4', r.status === 200 && spec?.info?.version === '4.8.4', `got ${spec?.info?.version}`)
+  ok('spec public 200 + version 4.8.5', r.status === 200 && spec?.info?.version === '4.8.5', `got ${spec?.info?.version}`)
   const paths = spec?.paths ? Object.keys(spec.paths) : []
   ok('spec covers 40+ paths', paths.length >= 40, `got ${paths.length}`)
   ok('spec declares bearerAuth + apiKeyAuth', !!spec?.components?.securitySchemes?.bearerAuth && !!spec?.components?.securitySchemes?.apiKeyAuth)
@@ -796,7 +796,7 @@ async function main() {
     }
     // 5. version
     r = await req('GET', '/')
-    ok('version is 4.8.4', r.data?.version === '4.8.4', `got ${r.data?.version}`)
+    ok('version is 4.8.5', r.data?.version === '4.8.5', `got ${r.data?.version}`)
 
     /* -- 26. v4.7.3: persistent AI conversations, the one-call way -- */
     console.log('— AI conversations (v4.7.3)')
@@ -915,6 +915,30 @@ async function main() {
     r = await req('POST', '/api/v1/ai/chat', { apiKey: agentDefaultKey, body: { agent: true, messages: [{ role: 'user', content: 'list my api keys' }] } })
     ok('a normal chat in agent mode runs tools', (r.data?.tool_steps ?? []).some((s) => s.tool === 'list_api_keys'), JSON.stringify(r.data?.tool_steps))
     ok('the agent-mode answer carries the real key list', /key/i.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 80))
+
+    /* -- 29. v4.8.5: multi-intent, self-healing chains, identity + verification -- */
+    console.log('— multi-intent + self-healing + who_am_i (v4.8.5)')
+    // one message, TWO routed tools, both really answered
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: 'list my api keys and tell me my ai quota' } })
+    const names = (r.data?.tool_steps ?? []).map((s) => s.tool)
+    ok('one message drives two tools', names.includes('list_api_keys') && names.includes('get_ai_quota'), JSON.stringify(names))
+    ok('the answer carries both real values', /API key/.test(String(r.data?.reply ?? '')) && /quota today/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 80))
+
+    // a wrong key id self-heals: the failure is loud AND the real keys appear
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: 'revoke the key with id deadbeef99' } })
+    const chain = (r.data?.tool_steps ?? []).map((s) => `${s.tool}:${s.ok ? 'ok' : 'fail'}`)
+    ok('the wrong id chains into listing the real keys', chain[0] === 'revoke_api_key:fail' && chain.includes('list_api_keys:ok'), chain.join(' → '))
+    ok('the failed step is reported to the user, not swallowed', /⚠/.test(String(r.data?.reply ?? '')) && /revoke/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 80))
+
+    // identity + key verification
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: 'who am i' } })
+    ok('who_am_i identifies the caller + their key', (r.data?.tool_steps ?? []).some((s) => s.tool === 'who_am_i') && /level on this server/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 90))
+
+    const keyId2 = await req('GET', '/api/v1/auth/api-keys', { token: agentToken }).then((r2) => r2.data?.keys?.[0]?.id).catch(() => null)
+    if (keyId2) {
+      r = await req('POST', '/api/v1/ai/agent', { apiKey: agentDefaultKey, body: { content: `verify that key id ${keyId2} is real` } })
+      ok('verify_api_key reads a key without touching it', (r.data?.tool_steps ?? []).some((s) => s.tool === 'verify_api_key' && s.ok) && /real on your account/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 80))
+    }
 
     /* -- summary -- */
       console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)

@@ -8,10 +8,12 @@
 
    Tool groups and their kill switches (all default ON when the
    master switch is on):
-     AI_TOOL_KEYS_ENABLED          list / create / revoke API keys
+     AI_TOOL_KEYS_ENABLED          list / create / revoke / verify API keys
+     AI_TOOL_IDENTITY_ENABLED      who_am_i (the caller's own identity + admin level)
      AI_TOOL_DATA_ENABLED          list / create items, list apps
      AI_TOOL_CONVERSATIONS_ENABLED list the caller's chats
      AI_TOOL_QUOTA_ENABLED         read the caller's AI usage
+     AI_TOOL_ADMIN_ENABLED         the hidden admin group (admins only, next release)
    Master switch: AI_TOOLS_ENABLED=false disables everything.
 
    Safety rails:
@@ -37,6 +39,10 @@ export interface ToolEnv {
   DB: D1Database
   AI_TOOLS_ENABLED?: string
   AI_TOOL_KEYS_ENABLED?: string
+  /** who_am_i — the caller's own identity + admin level */
+  AI_TOOL_IDENTITY_ENABLED?: string
+  /** the hidden admin-only tool group (v4.8.5+, never visible to normal users) */
+  AI_TOOL_ADMIN_ENABLED?: string
   AI_TOOL_DATA_ENABLED?: string
   AI_TOOL_CONVERSATIONS_ENABLED?: string
   AI_TOOL_QUOTA_ENABLED?: string
@@ -48,6 +54,37 @@ export interface ToolContext {
   /** the api key id the request authenticated with, for quota checks */
   keyId: string
   keyClass: 'owner' | 'standard'
+  /** the caller's email when a JWT signed them in (for who_am_i) */
+  email?: string
+}
+
+/** The caller's admin level, for tools that must never leak to normal users.
+    Reads the same sources the admin routes trust: ADMIN_EMAILS owners first,
+    then the admins table. Never throws (an unknown table = no admin). */
+export async function adminLevelOf(db: D1Database, env: ToolEnv, userId: string, email?: string): Promise<'owner' | 'admin' | 'readonly' | 'none'> {
+  const owners = String((env as any).ADMIN_EMAILS ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+  if (email && owners.includes(email.toLowerCase())) return 'owner'
+  if (!email && userId) {
+    try {
+      const row = await db.prepare(`SELECT email FROM users WHERE id = ? LIMIT 1`).bind(userId).first()
+      if (row?.email && owners.includes(String(row.email).toLowerCase())) return 'owner'
+    } catch { /* table not ready */ }
+  }
+  if (!userId) return 'none'
+  try {
+    const row = await db.prepare(`SELECT level, revoked_at FROM admins WHERE user_id = ? LIMIT 1`).bind(userId).first()
+    if (!row) return 'none'
+    if (row.revoked_at) return 'none'
+    if (row.level === 'readonly') return 'readonly'
+    return 'admin'
+  } catch {
+    return 'none'
+  }
+}
+
+/** Only these levels may see or call the admin tools (v4.8.5). */
+export function isAdminLevel(level: string): boolean {
+  return level === 'owner' || level === 'admin' || level === 'readonly'
 }
 
 export interface ToolDef {
@@ -55,7 +92,7 @@ export interface ToolDef {
   description: string
   parameters: Record<string, unknown>
   /** group the tool belongs to (its kill switch) */
-  group: 'keys' | 'data' | 'conversations' | 'quota'
+  group: 'keys' | 'identity' | 'admin' | 'data' | 'conversations' | 'quota'
   /** destructive tools are still allowed but announced in the agent log */
   write?: boolean
 }
@@ -100,6 +137,22 @@ export const TOOL_CATALOG: ToolDef[] = [
     group: 'keys',
     write: true,
   },
+  {
+    name: 'verify_api_key',
+    description: "Check whether a key id is real on the caller's account, and show its details (name, class, permissions, last used). Never revokes anything.",
+    parameters: {
+      type: 'object',
+      properties: { key_id: { type: 'string', description: 'The id (or the 8-char prefix shown by list_api_keys)' } },
+      required: ['key_id'],
+    },
+    group: 'keys',
+  },
+  {
+    name: 'who_am_i',
+    description: "Identify whoever is calling: their email, their key (id/name/class/permissions) and their admin level. Use this whenever the user asks 'who am i' or 'what can you see about me'.",
+    parameters: { type: 'object', properties: {}, required: [] },
+    group: 'identity',
+  },
   // NOTE: db items are app-scoped, not user-scoped, so they are deliberately
   // NOT tools — a per-user tool must only touch the caller's own resources.
   s('list_apps', 'List the apps the caller owns.', {}),
@@ -120,17 +173,23 @@ export const TOOL_CATALOG: ToolDef[] = [
 function groupEnabled(env: ToolEnv, group: ToolDef['group']): boolean {
   if (env.AI_TOOLS_ENABLED === 'false') return false
   if (group === 'keys') return env.AI_TOOL_KEYS_ENABLED !== 'false'
+  if (group === 'identity') return env.AI_TOOL_IDENTITY_ENABLED !== 'false'
+  if (group === 'admin') return env.AI_TOOL_ADMIN_ENABLED !== 'false'
   if (group === 'data') return env.AI_TOOL_DATA_ENABLED !== 'false'
   if (group === 'conversations') return env.AI_TOOL_CONVERSATIONS_ENABLED !== 'false'
   return env.AI_TOOL_QUOTA_ENABLED !== 'false'
 }
 
 /** The tools this caller may see right now (OpenAI function format). */
-export function enabledTools(env: ToolEnv): Array<{ type: 'function'; function: { name: string; description: string; parameters: unknown } }> {
-  return TOOL_CATALOG.filter((t) => groupEnabled(env, t.group)).map((t) => ({
-    type: 'function' as const,
-    function: { name: t.name, description: t.description, parameters: t.parameters },
-  }))
+export function enabledTools(env: ToolEnv, adminLevel: string = 'none'): Array<{ type: 'function'; function: { name: string; description: string; parameters: unknown } }> {
+  return TOOL_CATALOG
+    .filter((t) => groupEnabled(env, t.group))
+    // the admin group is invisible unless the CALLER is an admin
+    .filter((t) => t.group !== 'admin' || isAdminLevel(adminLevel))
+    .map((t) => ({
+      type: 'function' as const,
+      function: { name: t.name, description: t.description, parameters: t.parameters },
+    }))
 }
 
 const MAX_TOOL_OUTPUT = 2000
@@ -144,6 +203,15 @@ export interface ToolOutcome {
   content: string
   /** for the agent log: what actually happened */
   summary: string
+  /** run this tool next, inside the same answer (self-healing) */
+  follow_up?: ToolFollowUp
+}
+
+/** A tool can ask for ONE more tool to run immediately after it, in the same
+    answer (self-healing: "that id was wrong — here are your real keys"). */
+export interface ToolFollowUp {
+  name: string
+  args: Record<string, unknown>
 }
 
 /** Execute one tool call AS THE CALLER. Never throws. */
@@ -178,9 +246,61 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
       }
       case 'revoke_api_key': {
         const ok = await revokeApiKeyRow(ctx.env.DB, String(args.key_id ?? ''), ctx.userId)
-        if (!ok) return { ok: false, content: 'No key with that id for this user.', summary: 'revoke miss' }
+        if (!ok) {
+          // self-healing: a wrong id must not be a dead end — list the real
+          // keys in the SAME answer so the user can retry without asking twice
+          return {
+            ok: false,
+            content: 'No key with that id for this user.',
+            summary: 'revoke miss',
+            follow_up: { name: 'list_api_keys', args: {} },
+          }
+        }
         await publishEvent(ctx.env.DB, ctx.userId, 'api_key.revoked', { key_id: String(args.key_id ?? ''), via: 'ai_tool' })
         return { ok: true, content: `Key ${args.key_id} revoked.`, summary: `revoked key ${args.key_id}` }
+      }
+      case 'verify_api_key': {
+        // look up one key by exact id or the 8-char prefix the answers show
+        const raw = String(args.key_id ?? '').trim()
+        if (!raw) return { ok: false, content: 'A key_id is required.', summary: 'verify miss' }
+        const rows = await listApiKeyRows(ctx.env.DB, ctx.userId)
+        const hit = rows.find((k: any) => String(k.id) === raw || String(k.id).startsWith(raw))
+        if (!hit) {
+          return {
+            ok: false,
+            content: `No key matching ${raw} on your account.`,
+            summary: 'verify miss',
+            follow_up: { name: 'list_api_keys', args: {} },
+          }
+        }
+        return {
+          ok: true,
+          content: clip({
+            id: hit.id,
+            name: hit.name,
+            key_class: hit.key_class,
+            permissions: hit.permissions,
+            last_used: hit.last_used ?? null,
+            revoked: String(hit.key ?? '').startsWith('revoked') || !!(hit as any).revoked_at,
+          }),
+          summary: `verified key ${hit.name || hit.id}`,
+        }
+      }
+      case 'who_am_i': {
+        // the caller's own identity + admin level — no cross-user reads
+        const keyRow = await listApiKeyRows(ctx.env.DB, ctx.userId).then((rows) => rows.find((k: any) => String(k.id) === String(ctx.keyId)) ?? null)
+        const adminLevel = await adminLevelOf(ctx.env.DB, ctx.env, ctx.userId, ctx.email)
+        return {
+          ok: true,
+          content: clip({
+            email: ctx.email ?? null,
+            user_id: ctx.userId ?? null,
+            api_key: keyRow ? { id: keyRow.id, name: keyRow.name, key_class: keyRow.key_class, permissions: keyRow.permissions } : null,
+            admin: adminLevel,
+            note: 'This is what THIS caller owns — every tool runs as you and never crosses into another account.',
+          }),
+          summary: `identified the caller${ctx.email ? ` (${ctx.email})` : ''}`,
+        }
       }
       case 'list_apps': {
         const rows = await listAppRows(ctx.env.DB, ctx.userId)
@@ -231,19 +351,20 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
    looksMeta()     — detects the model's meta-talk when it does answer
    composeAnswer() — the final answer is built from the REAL tool data    */
 
-export function routeIntent(text: string): { name: string; args: Record<string, unknown> } | null {
-  const t = ` ${text.toLowerCase().replace(/\s+/g, ' ')} `
+/** Every deterministic intent in one message, in order ("list my keys and tell me my quota" → list_api_keys + get_ai_quota). Each rule is the same check used by routeIntent, minus the early returns. */
+export function routeIntents(text: string): Array<{ name: string; args: Record<string, unknown> }> {
+  const out: Array<{ name: string; args: Record<string, unknown> }> = []
+  const t = ' ' + text.toLowerCase().replace(/\s+/g, ' ') + ' '
   const wants = (words: string[]) => words.some((w) => t.includes(w))
   // quota
   if (wants(['quota', 'budget', 'tokens left', 'tokens remaining', 'how much ai', 'ai usage', 'daily limit'])
       && !wants(['create', 'make a', 'new key', 'raise', 'increase'])) {
-    return { name: 'get_ai_quota', args: {} }
+    out.push({ name: 'get_ai_quota', args: {} })
   }
-  // list keys (never when a write verb is present)
-  if (wants(['list', 'show', 'my', 'what are', 'display'])
-      && /\b(api\s*)?keys?\b/.test(t)
+  // list keys
+  if (wants(['list', 'show', 'my', 'what are', 'display']) && /\b(api\s*)?keys?\b/.test(t)
       && !wants(['create', 'new', 'revoke', 'delete', 'remove', 'rotate'])) {
-    return { name: 'list_api_keys', args: {} }
+    out.push({ name: 'list_api_keys', args: {} })
   }
   // create a key (optionally named)
   if ((/\b(create|make|generate|mint|add)\b[^.]{0,40}\bkey\b/.test(t))
@@ -251,66 +372,131 @@ export function routeIntent(text: string): { name: string; args: Record<string, 
     const named = text.match(/named?\s+["']?([\w][\w-]{1,40})["']?/i)
     const args: Record<string, unknown> = {}
     if (named) args.name = named[1]
-    return { name: 'create_api_key', args }
+    out.push({ name: 'create_api_key', args })
   }
-  // revoke a key BY ID (the id is what list_api_keys shows: "revoke key 4a99e0d5")
+  // verify / check a key id WITHOUT revoking
+  if (wants(['verify', 'check', 'is this', 'look up', 'details', 'info', 'is key'])) {
+    const verifyHit = /\bkey\b[^.]{0,30}\b([0-9a-f]{6,40})\b/i.exec(text) || /\bid\b[^.]{0,10}([0-9a-f]{6,40})/i.exec(text)
+    if (verifyHit) out.push({ name: 'verify_api_key', args: { key_id: verifyHit[1] } })
+  }
+  // revoke a key by id
   const revokeHit = /\b(?:revoke|delete|remove)\b[^.]{0,30}\bkey\b[^.]{0,20}\b([0-9a-f]{6,40})\b/i.exec(text)
     || (/\b(?:revoke|delete|remove)\b[^.]{0,30}\bkey\b/i.test(t) && /\bid\b[^.]{0,10}([0-9a-f]{6,40})/i.exec(text))
-  if (revokeHit) {
-    return { name: 'revoke_api_key', args: { key_id: revokeHit[1] } }
+  if (revokeHit) out.push({ name: 'revoke_api_key', args: { key_id: revokeHit[1] } })
+  // who am i
+  if (wants(['who am i', 'whoami', 'my details', 'my identity', 'what can you see', 'what do you see', 'my account'])
+      || /\bwho\s+am\s+i\b/i.test(t)) {
+    out.push({ name: 'who_am_i', args: {} })
   }
-  // list conversations
+  // conversations / apps
   if (wants(['list', 'show', 'my']) && /\b(conversations?|chats?)\b/.test(t) && !wants(['create', 'delete', 'new'])) {
-    return { name: 'list_conversations', args: {} }
+    out.push({ name: 'list_conversations', args: {} })
   }
-  // list apps
   if (wants(['list', 'show', 'my']) && /\bapps?\b/.test(t) && !wants(['create', 'delete', 'new'])) {
-    return { name: 'list_apps', args: {} }
+    out.push({ name: 'list_apps', args: {} })
   }
-  return null
+  return out
+}
+
+/** The FIRST deterministic intent, or null (routeIntents in disguise). */
+export function routeIntent(text: string): { name: string; args: Record<string, unknown> } | null {
+  return routeIntents(text)[0] ?? null
 }
 
 /** The model talking ABOUT tools/results instead of using them. */
 export function looksMeta(text: string): boolean {
-  return /(tool has returned|returned a json|json object|you can use the|here'?s an example|will be revealed|cannot be shown again|each key will have|the tool will)/i.test(text)
+  return /(tool has returned|returned a json|json object|you can use the|here's an example|will be revealed|cannot be shown again|each key will have|the tool will)/i.test(text)
+}
+
+/** Parse EVERY tool call in one reply (the model may ask for several by
+    emitting one JSON object per line / per fenced block). Order is kept. */
+export function parseToolRequests(text: string): Array<{ name: string; args: Record<string, unknown> }> {
+  const out: Array<{ name: string; args: Record<string, unknown> }> = []
+  const push = (raw: string) => {
+    for (const candidate of [raw, raw.replace(/\\([\\_*])/g, '$1')]) {
+      try {
+        const obj = JSON.parse(candidate)
+        if (obj?.tool && typeof obj.tool === 'string') {
+          out.push({ name: obj.tool.trim(), args: (obj.args ?? {}) as Record<string, unknown> })
+          return
+        }
+      } catch { /* try the next candidate */ }
+    }
+  }
+  // a fenced [ {...}, {...} ] array is one shot
+  const fenceArr = text.match(/```(?:json)?\s*(\[[\s\S]*?\])\s*```/i)
+  if (fenceArr) {
+    try {
+      const arr = JSON.parse(fenceArr[1])
+      if (Array.isArray(arr)) for (const item of arr) if (item?.tool) out.push({ name: String(item.tool).trim(), args: item.args ?? {} })
+      if (out.length) return out
+    } catch { /* fall through to the per-object scan */ }
+  }
+  // otherwise scan for every top-level {"tool" ...} object
+  let idx = 0
+  while ((idx = text.indexOf('{"tool"', idx)) !== -1) {
+    let depth = 0
+    let end = -1
+    for (let i = idx; i < text.length; i++) {
+      if (text[i] === '{') depth++
+      if (text[i] === '}') {
+        depth--
+        if (depth === 0) { end = i; break }
+      }
+    }
+    if (end === -1) break
+    push(text.slice(idx, end + 1))
+    idx = end + 1
+  }
+  return out
 }
 
 /** Build the final answer from the REAL tool payloads (never the model's paraphrase). */
 export function composeAnswer(steps: Array<{ tool: string; ok: boolean; summary: string; content?: string }>): string | null {
   const done = steps.filter((s) => s.ok)
   if (done.length === 0) return null
-  const last = done[done.length - 1]
-  const data = safeJson(last.content)
+  // MULTI-STEP (v4.8.5): every successful step contributes its own section, in
+  // order — "list my keys and my quota" answers BOTH in one answer.
+  const perms = (v: unknown) => Array.isArray(v) ? v.join('/') : (typeof v === 'string' ? (safeJson(v) ?? []).join?.('/') ?? 'read' : 'read')
   const lines: string[] = []
-  try {
-    if (last.tool === 'get_ai_quota' && data) {
-      lines.push(`Your AI quota today: ${fmtNum(data.used_tokens)} of ${fmtNum(data.budget_tokens)} daily tokens used — ${fmtNum(data.remaining_tokens)} left.`)
-      if (data.resets_in_seconds) lines.push(`Resets in ${fmtDur(data.resets_in_seconds)}.`)
-    } else if (last.tool === 'list_api_keys' && Array.isArray(data)) {
-      lines.push(`You have ${data.length} API key${data.length === 1 ? '' : 's'}:`)
-      for (const k of data.slice(0, 12)) {
-        const perms = Array.isArray(k.permissions) ? k.permissions.join('/') : 'read'
-        const shortId = String(k.id ?? '').slice(0, 8)
-        lines.push(`- ${k.name || 'unnamed'} (id ${shortId}) — ${k.key_class || 'standard'} class, ${perms}${k.last_used ? `, last used ${k.last_used}` : ', never used'}`)
+  for (const step of done) {
+    const data = safeJson(step.content)
+    try {
+      if (step.tool === 'get_ai_quota' && data) {
+        lines.push(`Your AI quota today: ${fmtNum(data.used_tokens)} of ${fmtNum(data.budget_tokens)} daily tokens used — ${fmtNum(data.remaining_tokens)} left.`)
+        if (data.resets_in_seconds) lines.push(`Resets in ${fmtDur(data.resets_in_seconds)}.`)
+      } else if (step.tool === 'list_api_keys' && Array.isArray(data)) {
+        lines.push(`You have ${data.length} API key${data.length === 1 ? '' : 's'}:`)
+        for (const k of data.slice(0, 12)) {
+          lines.push(`- ${k.name || 'unnamed'} (id ${String(k.id ?? '').slice(0, 8)}) — ${k.key_class || 'standard'} class, ${perms(k.permissions)}${k.last_used ? `, last used ${k.last_used}` : ', never used'}`)
+        }
+        if (data.length > 12) lines.push(`...and ${data.length - 12} more.`)
+        lines.push('Tip: to revoke one, say "revoke key <id>".')
+      } else if (step.tool === 'create_api_key' && data?.key) {
+        lines.push(`Done — created the key ${data.name || 'unnamed'}.`)
+        lines.push(`Key: ${data.key}`)
+        if (data.id) lines.push(`Its id (for revoking later): ${String(data.id).slice(0, 8)}`)
+        lines.push(`Save it now — it is shown once and cannot be recovered. Permissions: ${perms(data.permissions)}.`)
+      } else if (step.tool === 'revoke_api_key') {
+        lines.push(`${step.summary}. It stops working immediately.`)
+      } else if (step.tool === 'verify_api_key' && data?.id) {
+        lines.push('That key is real on your account:')
+        lines.push(`- ${data.name || 'unnamed'} (id ${String(data.id).slice(0, 8)}) — ${data.key_class || 'standard'} class, ${perms(data.permissions)}${data.last_used ? `, last used ${data.last_used}` : ', never used'}${data.revoked ? ', REVOKED' : ''}`)
+      } else if (step.tool === 'who_am_i' && data) {
+        lines.push(`You are ${data.email || 'a signed-in caller'}${data.api_key ? `, using the key "${data.api_key.name || 'unnamed'}" (id ${String(data.api_key.id ?? '').slice(0, 8)}, ${data.api_key.key_class || 'standard'} class)` : ''}. Your level on this server: ${data.admin || 'none'}.`)
+        lines.push('Everything the agent does for you runs as you — it never reaches into another account.')
+      } else if (step.tool === 'list_apps' && Array.isArray(data)) {
+        lines.push(`You own ${data.length} app${data.length === 1 ? '' : 's'}:`)
+        for (const a of data.slice(0, 12)) lines.push(`- ${a.name}${a.slug ? ` (${a.slug})` : ''}`)
+      } else if (step.tool === 'list_conversations' && Array.isArray(data)) {
+        lines.push(`You have ${data.length} saved conversation${data.length === 1 ? '' : 's'}:`)
+        for (const c of data.slice(0, 12)) lines.push(`- ${c.title || 'Untitled'} — ${c.message_count ?? 0} messages`)
       }
-      if (data.length > 12) lines.push(`...and ${data.length - 12} more.`)
-      lines.push('Tip: to revoke one, say "revoke key <id>".')
-    } else if (last.tool === 'create_api_key' && data?.key) {
-      lines.push(`Done — created the key ${data.name || 'unnamed'}.`)
-      lines.push(`Key: ${data.key}`)
-      if (data.id) lines.push(`Its id (for revoking later): ${String(data.id).slice(0, 8)}`)
-      lines.push(`Save it now — it is shown once and cannot be recovered. Permissions: ${(data.permissions || ['read']).join(', ')}.`)
-    } else if (last.tool === 'revoke_api_key') {
-      lines.push(`${last.summary}. It stops working immediately.`)
-    } else if (last.tool === 'list_apps' && Array.isArray(data)) {
-      lines.push(`You own ${data.length} app${data.length === 1 ? '' : 's'}:`)
-      for (const a of data.slice(0, 12)) lines.push(`- ${a.name}${a.slug ? ` (${a.slug})` : ''}`)
-    } else if (last.tool === 'list_conversations' && Array.isArray(data)) {
-      lines.push(`You have ${data.length} saved conversation${data.length === 1 ? '' : 's'}:`)
-      for (const c of data.slice(0, 12)) lines.push(`- ${c.title || 'Untitled'} — ${c.message_count ?? 0} messages`)
-    }
-  } catch { /* fall through to the generic line */ }
-  if (lines.length === 0) lines.push(`Done: ${last.summary}.`)
+    } catch { /* the generic line below covers it */ }
+    const before = lines.length
+    if (lines.length === 0) lines.push(`Done: ${step.summary}.`)
+    else if (before === lines.length && false) lines.push('')
+  }
   // failures are never swallowed: the user hears exactly what broke and why
   const failures = steps.filter((s) => !s.ok)
   if (failures.length) {

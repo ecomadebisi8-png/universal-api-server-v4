@@ -90,6 +90,10 @@ export type Bindings = {
   EXTERNAL_AI_MODEL?: string
   AI_AGENT_MAX_STEPS?: string
   AI_TOOL_KEYS_ENABLED?: string
+  /** who_am_i — the caller's own identity + admin level */
+  AI_TOOL_IDENTITY_ENABLED?: string
+  /** the hidden admin-only tool group (never visible to normal users) */
+  AI_TOOL_ADMIN_ENABLED?: string
   AI_TOOL_DATA_ENABLED?: string
   AI_TOOL_CONVERSATIONS_ENABLED?: string
   AI_TOOL_QUOTA_ENABLED?: string

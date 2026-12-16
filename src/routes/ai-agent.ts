@@ -34,7 +34,7 @@ import { parseJson } from '../lib/request'
 import { DEFAULT_CHAT_MODEL, extractText, extractUsage, isKnownChatModel, runChat, type ChatMessage } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, recordUsage } from '../lib/ai-quota'
 import { buildChatContext } from '../lib/ai-memory'
-import { enabledTools, executeTool, TOOL_CATALOG, routeIntent, looksMeta, composeAnswer, type ToolContext } from '../lib/ai-tools'
+import { enabledTools, executeTool, TOOL_CATALOG, routeIntents, parseToolRequests, looksMeta, composeAnswer, adminLevelOf, type ToolContext } from '../lib/ai-tools'
 import { externalEnabled, externalChat, externalModel, chatWithFallback } from '../lib/ai-external'
 import { getConversationRow, insertMessageRow, ensureAuthTablesOnce, getUserById } from '../lib/db'
 import { publishEvent } from '../lib/events'
@@ -85,7 +85,7 @@ function protocolPrompt(names: string[]): string {
     '{"tool":"<name>","args":{...}}',
     'The available tools are:',
     list || '(none enabled)',
-    'Rules: never invent a tool name. Never include prose in a tool reply. After a tool result comes back as a [tool …] message, either call another tool the same way or give the final answer in plain language. Never reveal key material beyond the one key you just created.',
+    'Rules: never invent a tool name. Never include prose in a tool reply. You may call SEVERAL tools in one reply by writing one JSON object per line (or a JSON array of them) — they all run in that order, in the same answer. After a tool result comes back as a [tool …] message, either call another tool the same way or give the final answer in plain language. Never reveal key material beyond the one key you just created.',
   ].join('\n')
 }
 
@@ -121,14 +121,22 @@ function parseToolRequest(text: string): { name: string; args: Record<string, un
 }
 
 /* -- the catalog the caller can actually use right now -- */
-app.get('/tools', (c) => {
+app.get('/tools', async (c) => {
   if ((c.env as any).AI_TOOLS_ENABLED === 'false') {
     return c.json({ enabled: false, tools: [] })
   }
+  // the catalog is built PER CALLER: admin tools exist only for admins, so a
+    // normal user asking for the tool list never learns they are there
+    const toolUser = c.get('user')
+    const toolKey = c.get('apiKey')
+    const whoId = toolUser?.sub ?? toolKey?.user_id ?? null
+    let level: 'owner' | 'admin' | 'readonly' | 'none' = 'none'
+    if (whoId) level = await adminLevelOf(c.env.DB, c.env as any, whoId, (toolUser as any)?.email)
   return c.json({
     enabled: true,
     max_steps: maxSteps(c.env),
-    tools: enabledTools(c.env as any).map((t) => t.function),
+    admin: level,
+    tools: enabledTools(c.env as any, level).map((t) => t.function),
   })
 })
 
@@ -215,16 +223,16 @@ export async function agentHandler(c: any) {
     await insertMessageRow(c.env.DB, conversationId, userId, 'user', lastUserText)
   }
 
-  const toolCtx: ToolContext = { env: c.env as any, userId, keyId, keyClass }
+  const toolCtx: ToolContext = { env: c.env as any, userId, keyId, keyClass, email: user?.email as any }
   const steps: Array<{ tool: string; args: unknown; ok: boolean; summary: string; content?: string }> = []
   const cap = Math.min(Number(body?.max_steps ?? maxSteps(c.env)) || maxSteps(c.env), maxSteps(c.env))
 
   let finalText = ''
   const usageTotal = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
   // v4.8.2: a smarter model lives one env var away (any OpenAI-compatible provider);
-    // v4.8.4: if it fails the agent falls back to the LoRA automatically
-    const useExternal = externalEnabled(c.env as any)
-    let agentFallback = false
+      // v4.8.4: if it fails the agent falls back to the LoRA automatically
+      const useExternal = externalEnabled(c.env as any)
+      let agentFallback = false
     const localAgentModel = body?.model && isKnownChatModel(body.model) ? body.model : DEFAULT_CHAT_MODEL
     const agentModel = useExternal
       ? externalModel(c.env as any)
@@ -252,22 +260,27 @@ export async function agentHandler(c: any) {
     return outcome
   }
 
-  // Step 1: the deterministic router — obvious phrasings never touch the model
-  const routed = routeIntent(lastUserText || String(body?.content ?? ''))
-  if (routed) {
-    await runTool(routed.name, routed.args)
-  }
+  // Step 1: the deterministic router — obvious phrasings never touch the model.
+      // MULTI-INTENT (v4.8.5): every clear intent in one message runs, in order,
+      // each with its own self-healing follow-up, all in the same answer.
+      const routedCalls = routeIntents(lastUserText || String(body?.content ?? ''))
+      for (const call of routedCalls) {
+        if (steps.some((s) => s.tool === call.name)) continue
+        const outcome = await runTool(call.name, call.args)
+        if (outcome.follow_up && !(c.env as any).AI_TOOLS_DISABLE_FOLLOWUPS) {
+          await runTool(outcome.follow_up.name, outcome.follow_up.args)
+        }
+      }
 
   // Step 2: the model loop for everything the router didn't settle
-  let metaRetries = 0
-  const routerHandled = !!routed
+    let metaRetries = 0
   for (let step = steps.length > 0 ? 1 : 0; step < cap; step++) {
     // when the deterministic router already did the job, the model only
-    // needs to phrase the answer — never to repeat the same read tool
-    const alreadyRan = (name: string) => steps.some((s) => s.tool === name)
-    if (routerHandled && steps.length > 0) {
-      break
-    }
+        // needs to phrase the answer — never to repeat the same read tool
+        const alreadyRan = (name: string) => steps.some((s) => s.tool === name)
+        if (routedCalls.length > 0 && steps.length > 0) {
+          break
+        }
     const result = await think(wire)
     const usage = extractUsage(result)
     usageTotal.prompt_tokens += usage.prompt_tokens
@@ -275,17 +288,26 @@ export async function agentHandler(c: any) {
     usageTotal.total_tokens += usage.total_tokens
 
     const text = (extractText(result) ?? '').trim()
-    const request = parseToolRequest(text)
-    if (request && alreadyRan(request.name) && !request.args?.name) {
-      // duplicate of a read the router already ran — stop, compose the answer
-      break
-    }
-    if (request) {
-      const outcome = await runTool(request.name, request.args)
-      wire.push({ role: 'assistant', content: text })
-      wire.push({ role: 'system', content: `[tool ${request.name} ${outcome.ok ? 'ok' : 'error'}] ${outcome.content}` })
-      continue
-    }
+        const requests = parseToolRequests(text)
+        if (requests.length) {
+          // v4.8.5: EVERY tool the reply asks for runs, plus any self-healing
+          // follow-up a tool declares (wrong key id → list the real keys) — all
+          // inside this one turn, all in the same final answer.
+          const fresh = requests.filter((r: { name: string; args: Record<string, unknown> }) => !(alreadyRan(r.name) && !r.args?.name))
+          if (fresh.length === 0) break
+          for (const request of fresh) {
+            const outcome = await runTool(request.name, request.args)
+            wire.push({ role: 'assistant', content: text })
+            wire.push({ role: 'system', content: `[tool ${request.name} ${outcome.ok ? 'ok' : 'error'}] ${outcome.content}` })
+            // self-healing chain: the tool names the next one itself
+            if (outcome.follow_up && step < cap - 1) {
+              const follow = await runTool(outcome.follow_up.name, outcome.follow_up.args)
+              wire.push({ role: 'system', content: `[tool ${outcome.follow_up.name} ${follow.ok ? 'ok' : 'error'}] ${follow.content}` })
+              step += 1
+            }
+          }
+          continue
+        }
     // The model described tools instead of using them: sharpen once, then give
     // up on it — the deterministic router/composer covers the real work anyway.
     if (looksMeta(text) && metaRetries < 1 && steps.length === 0) {
