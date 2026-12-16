@@ -34,8 +34,9 @@ import { parseJson } from '../lib/request'
 import { DEFAULT_CHAT_MODEL, extractText, extractUsage, isKnownChatModel, runChat, type ChatMessage } from '../lib/ai'
 import { checkQuota, ensureAiUsageTable, recordUsage } from '../lib/ai-quota'
 import { buildChatContext, buildProfileContext } from '../lib/ai-memory'
-import { enabledTools, executeTool, TOOL_CATALOG, routeIntents, parseToolRequests, looksMeta, composeAnswer, adminLevelOf, type ToolContext } from '../lib/ai-tools'
+import { enabledTools, executeTool, TOOL_CATALOG, routeIntents, routeAdminIntents, parseToolRequests, looksMeta, composeAnswer, composeAdminAnswer, adminLevelOf, isAdminLevel, type ToolContext } from '../lib/ai-tools'
 import { externalEnabled, externalChat, externalModel, chatWithFallback } from '../lib/ai-external'
+import { adminToolDefs, executeAdminTool } from '../lib/ai-tools-admin'
 import { getConversationRow, insertMessageRow, ensureAuthTablesOnce, getUserById } from '../lib/db'
 import { publishEvent } from '../lib/events'
 
@@ -76,9 +77,11 @@ function maxSteps(env: Bindings): number {
     LoRA is extremely prompt-sensitive. Two rewrites (a decision guide, a
     numbered-rules version) both made it DESCRIBE tools instead of calling
     them; this original strict wording is the one proven to work live. */
-function protocolPrompt(names: string[]): string {
-  const list = TOOL_CATALOG.filter((t) => names.includes(t.name))
-    .map((t) => `- ${t.name}: ${t.description}`).join('\n')
+function protocolPrompt(entries: Array<{ name: string; description: string }>): string {
+  // takes the READY entries (user tools +, for admins, the admin group) —
+  // filtering a name list against TOOL_CATALOG silently dropped the admin
+  // tools, which live in ai-tools-admin, from the prompt (v4.8.7 fix).
+  const list = entries.map((t) => `- ${t.name}: ${t.description}`).join('\n')
   return [
     'You can act on the user\'s own resources on this server.',
     'When you need data or an action, reply with EXACTLY one JSON object and nothing else:',
@@ -136,7 +139,7 @@ app.get('/tools', async (c) => {
     enabled: true,
     max_steps: maxSteps(c.env),
     admin: level,
-    tools: enabledTools(c.env as any, level).map((t) => t.function),
+    tools: [...enabledTools(c.env as any, level), ...(isAdminLevel(level) ? adminToolDefs(level) : [])].map((t) => t.function),
   })
 })
 
@@ -216,7 +219,7 @@ export async function agentHandler(c: any) {
     ...(profilePrompt ? [{ role: 'system' as const, content: profilePrompt }] : []),
     ...(memoryPrompt ? [{ role: 'system' as const, content: memoryPrompt }] : []),
     ...history,
-    { role: 'system', content: protocolPrompt(enabledTools(c.env as any, callerAdminLevel).map((t) => t.function.name)) },
+    { role: 'system', content: protocolPrompt([...enabledTools(c.env as any, callerAdminLevel), ...(isAdminLevel(callerAdminLevel) ? adminToolDefs(callerAdminLevel) : [])].map((t) => ({ name: t.function.name, description: t.function.description }))) },
     ...(userText ? [{ role: 'user' as const, content: userText }] : []),
     ...incoming,
   ]
@@ -256,7 +259,18 @@ export async function agentHandler(c: any) {
 
   /** Run a tool and record it. */
   async function runTool(name: string, args: Record<string, unknown>) {
-    const outcome = await executeTool(name, args, toolCtx)
+    let outcome: { ok: boolean; content: string; summary: string; follow_up?: { name: string; args: Record<string, unknown> } }
+    if (name.startsWith('admin_')) {
+      // defence in depth: a non-admin's catalog never contains these names, and
+      // the level is re-checked here anyway
+      if (!isAdminLevel(callerAdminLevel)) {
+        outcome = { ok: false, content: `The tool ${name} does not exist for your account.`, summary: 'unknown tool' }
+      } else {
+        outcome = await executeAdminTool(name, args, { env: c.env, adminUserId: String(userId ?? ''), level: callerAdminLevel })
+      }
+    } else {
+      outcome = await executeTool(name, args, toolCtx)
+    }
     steps.push({ tool: name, args, ok: outcome.ok, summary: outcome.summary, content: outcome.content })
     if (conversationId) {
       await insertMessageRow(c.env.DB, conversationId, userId, 'system', `[tool] ${name} → ${outcome.summary}`)
@@ -268,11 +282,24 @@ export async function agentHandler(c: any) {
       // MULTI-INTENT (v4.8.5): every clear intent in one message runs, in order,
       // each with its own self-healing follow-up, all in the same answer.
       const routedCalls = routeIntents(lastUserText || String(body?.content ?? ''))
+  // v4.8.7: admin phrasings ("server stats", "ban that user") map directly for
+  // admins — a normal user's message never reaches these rules, so admin
+  // actions cannot be triggered by non-admins even by typing them.
+  if (isAdminLevel(callerAdminLevel)) {
+    for (const call of routeAdminIntents(lastUserText || String(body?.content ?? ''))) {
+      if (!routedCalls.some((c) => c.name === call.name)) routedCalls.push(call)
+    }
+  }
       for (const call of routedCalls) {
         if (steps.some((s) => s.tool === call.name)) continue
         const outcome = await runTool(call.name, call.args)
+        // the tool's turn AND its result go on the wire, exactly like the
+        // model-loop path — the conversational tail below needs them to talk about
+        wire.push({ role: 'assistant', content: `{"tool":"${call.name}","args":${JSON.stringify(call.args)}}` })
+        wire.push({ role: 'system', content: `[tool ${call.name} ${outcome.ok ? 'ok' : 'error'}] ${outcome.content}` })
         if (outcome.follow_up && !(c.env as any).AI_TOOLS_DISABLE_FOLLOWUPS) {
-          await runTool(outcome.follow_up.name, outcome.follow_up.args)
+          const follow = await runTool(outcome.follow_up.name, outcome.follow_up.args)
+          wire.push({ role: 'system', content: `[tool ${outcome.follow_up.name} ${follow.ok ? 'ok' : 'error'}] ${follow.content}` })
         }
       }
 
@@ -327,7 +354,54 @@ export async function agentHandler(c: any) {
   // paraphrase ("the tool has returned a JSON object…") hides the actual
   // numbers and even the key it just created. Only when no tool ran (pure
   // chat) does the model's own answer stand, and only when it isn't meta-talk.
-  const composed = composeAnswer(steps)
+  // v4.8.7 — THE CONVERSATIONAL TAIL. Tools ran, so their REAL results are on
+  // the wire above. The model now TALKS: it explains what it found in plain
+  // words (quoting the real values, never inventing new ones), says what it
+  // did for the caller, and suggests one obvious next step. The deterministic
+  // composer stays as the guaranteed fallback so a quiet/meta model can never
+  // swallow real data again. AI_AGENT_SPEAK=false turns this off.
+  if (steps.length > 0 && (c.env as any).AI_AGENT_SPEAK !== 'false') {
+    try {
+      const spoken = await think([
+        ...wire,
+        {
+          role: 'system',
+          content: 'You are the agent, now answer the user in plain words. Use ONLY the real tool results above: quote the actual numbers, names, keys and ids you were given — never invent values. Say what you did for them, and if there is an obvious next thing they could ask for (for example revoking a key you just listed, or creating another one), suggest it in one short line at the end. No JSON, no talk about tools, no repeating your whole reasoning.',
+        },
+      ], 1536)
+      const spokenText = (extractText(spoken) ?? '').trim()
+      const spokenUsage = extractUsage(spoken)
+      usageTotal.prompt_tokens += spokenUsage.prompt_tokens
+      usageTotal.completion_tokens += spokenUsage.completion_tokens
+      usageTotal.total_tokens += spokenUsage.total_tokens
+      // accept it only when it is real speech: not empty, not meta-talk, not JSON
+      if (spokenText && !looksMeta(spokenText) && !parseToolRequests(spokenText).length && spokenText.length > 12) {
+        // TRUTH GUARDRAIL (v4.8.7): a spoken paraphrase may claim success for a
+        // step that actually failed (caught live: "I revoked the key" for a
+        // miss). When anything failed, the REAL status is appended, always.
+        const failedSteps = steps.filter((s) => !s.ok)
+        if (failedSteps.length) {
+          const truthLines = failedSteps.map((f) => {
+            const why = typeof f.content === 'string' ? f.content.slice(0, 160) : String(f.content ?? '')
+            return `⚠ ${f.tool} failed: ${f.summary}${why && !why.includes(f.summary) ? ` — ${why}` : ''}`
+          })
+          finalText = `${spokenText}\n\n${truthLines.join('\n')}`
+        } else {
+          finalText = spokenText
+        }
+      } else {
+        console.warn('[AGENT SPEAK] rejected the spoken answer:', JSON.stringify(spokenText.slice(0, 200)))
+      }
+    } catch { /* the composer below guarantees a real answer */ }
+  }
+
+  // the composer is the FALLBACK only: when the model already spoke (the
+  // conversational tail), its words win — the composer must never overwrite
+  // them with a raw dump.
+  const composed = finalText
+    ? null
+    : (composeAnswer(steps)
+       ?? (steps.some((s) => s.tool.startsWith('admin_') && s.ok) ? composeAdminAnswer(steps) : null))
     if (composed) {
       finalText = composed
     } else if (!finalText && steps.length) {

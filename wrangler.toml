@@ -105,6 +105,10 @@ AI_CHAT_TOOLS_ENABLED = "true"
 # v4.8.1: admins (owners + granted admins) never hit an AI quota wall.
 AI_QUOTA_ADMIN_UNLIMITED = "true"
 AI_AGENT_MAX_STEPS = "4"
+# v4.8.7: the agent answers in plain words from the real tool results
+# (naming real values, saying what it did, suggesting a next step).
+# "false" = the composed raw answer again.
+AI_AGENT_SPEAK = "true"
 AI_TOOL_KEYS_ENABLED = "true"
 AI_TOOL_IDENTITY_ENABLED = "true"
 # v4.8.6: account biodata (name/age/bio/…) — saved in settings, read by the agent

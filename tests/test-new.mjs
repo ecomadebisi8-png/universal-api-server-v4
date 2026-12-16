@@ -75,6 +75,49 @@ async function main() {
   r = await req('GET', '/api/v1/profile/me', { token: null })
   ok('profile/me needs a session', r.status === 401, `status ${r.status}`)
 
+  /* -- the hidden admin group (v4.8.7) -- */
+  console.log('— the admin group: invisible to normal users, real for admins')
+  const tools = await req('GET', '/api/v1/ai/tools', { apiKey: key })
+  const toolNames = (tools.data?.tools ?? []).map((t) => t.name)
+  ok("a normal user's catalog has NO admin tools", toolNames.length > 0 && !toolNames.some((n) => n.startsWith('admin_')), toolNames.join(', '))
+  r = await req('POST', '/api/v1/ai/agent', { apiKey: key, body: { content: 'server stats' } })
+  ok('a normal user cannot reach admin actions', (r.data?.tool_steps ?? []).every((s) => !String(s.tool).startsWith('admin_')), JSON.stringify(r.data?.tool_steps))
+
+  /* -- the conversational tail (v4.8.7): it TALKS, not dumps -- */
+  console.log('— the agent answers in words')
+  r = await req('POST', '/api/v1/ai/agent', { apiKey: key, body: { content: 'what is my ai quota today' } })
+  const quotaReply = String(r.data?.reply ?? '')
+  ok('the quota answer talks in words with real numbers', /quota/i.test(quotaReply) && /\d/.test(quotaReply) && !/^Done:/.test(quotaReply), quotaReply.slice(0, 120))
+
+  /* -- v4.8.7 owner-side: the hidden admin group, really executed -- */
+  console.log('— owner-side admin flow (grant → visible → refused)')
+  const ownerEmail = 'ecomadebisi8@gmail.com'
+  const ownerPassword = process.env.UAS_OWNER_PASSWORD || '@Temiloluwa1'
+  const ownerLogin = await req('POST', '/api/v1/auth/login', { body: { email: ownerEmail, password: ownerPassword } })
+  const ownerKey = ownerLogin.data?.default_api_key
+  ok('the owner can sign in', ownerLogin.status === 200 && !!ownerKey, `status ${ownerLogin.status}`)
+  if (ownerKey) {
+    const tools = await req('GET', '/api/v1/ai/tools', { apiKey: ownerKey })
+    ok("the owner's catalog carries the admin group", (tools.data?.tools ?? []).some((tt) => String(tt.name).startsWith('admin_')), `admin=${tools.data?.admin}`)
+
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: ownerKey, body: { content: 'server stats' } })
+    ok('admin stats run through the router', (r.data?.tool_steps ?? []).some((s) => s.tool === 'admin_stats' && s.ok), JSON.stringify(r.data?.tool_steps))
+    ok('the stats answer talks with real numbers', /users/.test(String(r.data?.reply ?? '')) && /\d/.test(String(r.data?.reply ?? '')) && !/^Done:/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 100))
+
+    // grant admin to a fresh user, then confirm the catalog grew, then revoke
+    const targetEmail = `grant${Date.now()}@example.com`
+    await req('POST', '/api/v1/auth/register', { body: { email: targetEmail, password: 'V487-Test-123' } })
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: ownerKey, body: { content: `grant admin to ${targetEmail}` } })
+    ok('the owner grants admin in one ask', (r.data?.tool_steps ?? []).some((s) => s.tool === 'admin_grant_admin' && s.ok), JSON.stringify(r.data?.tool_steps))
+    const targetLogin = await req('POST', '/api/v1/auth/login', { body: { email: targetEmail, password: 'V487-Test-123' } })
+    const targetTools = await req('GET', '/api/v1/ai/tools', { apiKey: targetLogin.data?.default_api_key })
+    ok('the granted admin now sees admin tools', (targetTools.data?.tools ?? []).some((tt) => String(tt.name).startsWith('admin_')), `admin=${targetTools.data?.admin}`)
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: targetLogin.data?.default_api_key, body: { content: 'grant admin to victim@example.com' } })
+    ok('but a full admin CANNOT mint admins (owner-only)', (r.data?.tool_steps ?? []).some((s) => s.tool === 'admin_grant_admin' && !s.ok), JSON.stringify(r.data?.tool_steps))
+    r = await req('POST', '/api/v1/ai/agent', { apiKey: ownerKey, body: { content: `revoke admin from ${targetEmail}` } })
+    ok('the owner revokes the grant again', (r.data?.tool_steps ?? []).some((s) => s.tool === 'admin_revoke_admin' && s.ok), JSON.stringify(r.data?.tool_steps))
+  }
+
   console.log(`\n=== RESULTS: ${passed} passed, ${failed} failed ===`)
   if (failures.length) { console.log('Failed tests:'); failures.forEach((f) => console.log('  ' + f)) }
   process.exit(failed ? 1 : 0)

@@ -68,17 +68,17 @@ export async function adminLevelOf(db: D1Database, env: ToolEnv, userId: string,
   if (email && owners.includes(email.toLowerCase())) return 'owner'
   if (!email && userId) {
     try {
-      const row = await db.prepare(`SELECT email FROM users WHERE id = ? LIMIT 1`).bind(userId).first()
-      if (row?.email && owners.includes(String(row.email).toLowerCase())) return 'owner'
+      const row = await db.prepare(`SELECT email FROM users WHERE id = ? LIMIT 1`).bind(userId).first<{ email: string }>()
+      if (row?.email) email = row.email
     } catch { /* table not ready */ }
   }
-  if (!userId) return 'none'
+  if (email && owners.includes(email.toLowerCase())) return 'owner'
+  if (!email) return 'none'
   try {
-    const row = await db.prepare(`SELECT level, revoked_at FROM admins WHERE user_id = ? LIMIT 1`).bind(userId).first()
+    // the real table: admins (id, email UNIQUE, role 'admin'|'readonly', granted_by)
+    const row = await db.prepare(`SELECT role FROM admins WHERE email = ? LIMIT 1`).bind(email).first<{ role: string }>()
     if (!row) return 'none'
-    if (row.revoked_at) return 'none'
-    if (row.level === 'readonly') return 'readonly'
-    return 'admin'
+    return row.role === 'readonly' ? 'readonly' : 'admin'
   } catch {
     return 'none'
   }
@@ -468,9 +468,48 @@ export function parseToolRequests(text: string): Array<{ name: string; args: Rec
   return out
 }
 
+/** v4.8.7: rich deterministic sections for ADMIN tool payloads — the same
+    philosophy as composeAnswer (real values, readable), for the admin group
+    whose raw JSON would otherwise dump. */
+export function composeAdminAnswer(steps: Array<{ tool: string; ok: boolean; summary: string; content?: string }>): string | null {
+  const done = steps.filter((s) => s.ok && s.tool.startsWith('admin_'))
+  if (done.length === 0) return null
+  const lines: string[] = []
+  for (const step of done) {
+    const data = safeJson(step.content)
+    try {
+      if (step.tool === 'admin_stats' && data) {
+        lines.push(`Server right now: ${data.users} user${data.users === 1 ? '' : 's'}, ${data.api_keys} API keys, ${data.admins} admin${data.admins === 1 ? '' : 's'}, ${data.requests_24h} requests in the last 24h, ${fmtNum(data.ai_tokens_today)} AI tokens used today.`)
+      } else if (step.tool === 'admin_list_users' && data?.users) {
+        const list = Array.isArray(data.users) ? data.users : []
+        lines.push(`Newest ${list.length} user${list.length === 1 ? '' : 's'} (page ${data.page ?? 1}):`)
+        for (const u of list) lines.push(`- ${u.email} — ${u.status}${u.role && u.role !== 'user' ? `, ${u.role}` : ''} (id ${u.id})`)
+      } else if (step.tool === 'admin_find_user' && data?.email) {
+        lines.push(`Found them: ${data.email} — ${data.status}${data.role && data.role !== 'user' ? `, ${data.role}` : ''} (full id on file; 8-char form ${data.id}).`)
+      } else if (step.tool === 'admin_user_detail' && data?.email) {
+        lines.push(`${data.email}:`)
+        lines.push(`- status ${data.status}${data.role && data.role !== 'user' ? `, role ${data.role}` : ''}, admin level: ${data.admin}`)
+        lines.push(`- ${data.api_keys} API key${data.api_keys === 1 ? '' : 's'}, joined ${String(data.created_at ?? '').slice(0, 10)}`)
+      } else if (step.tool === 'admin_audit_tail' && Array.isArray(data)) {
+        if (data.length === 0) lines.push('No admin actions recorded yet.')
+        else {
+          lines.push(`The last ${data.length} admin action${data.length === 1 ? '' : 's'}:`)
+          for (const a of data.slice(0, 10)) lines.push(`- ${a.action} → ${a.target} (${String(a.when ?? '').slice(0, 19)})`)
+        }
+      } else if (data && typeof data === 'object' && 'ok' in data === false && (step.content ?? '').length > 2) {
+        // action tools (suspend / ban / grant / maintenance / delete / force logout)
+        lines.push(String(step.content).replace(/^"|"$/g, ''))
+      } else {
+        lines.push(`Done: ${step.summary}.`)
+      }
+    } catch { lines.push(`Done: ${step.summary}.`) }
+  }
+  return lines.join('\n')
+}
+
 /** Build the final answer from the REAL tool payloads (never the model's paraphrase). */
 export function composeAnswer(steps: Array<{ tool: string; ok: boolean; summary: string; content?: string }>): string | null {
-  const done = steps.filter((s) => s.ok)
+  const done = steps.filter((s) => s.ok && !s.tool.startsWith('admin_'))
   if (done.length === 0) return null
   // MULTI-STEP (v4.8.5): every successful step contributes its own section, in
   // order — "list my keys and my quota" answers BOTH in one answer.
@@ -550,4 +589,58 @@ function fmtDur(seconds: unknown): string {
   if (!Number.isFinite(s) || s <= 0) return 'soon'
   if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
   return `${Math.floor(s / 60)}m ${s % 60}s`
+}
+
+/* ============================================================
+   Admin intent routing (v4.8.7)
+   ─────────────────────────────────────────────────────────────
+   Only called for callers whose level is owner/admin/readonly —
+   a normal user's message never reaches these rules, so admin
+   actions cannot be triggered by non-admins even by typing them.
+   ============================================================ */
+export function routeAdminIntents(text: string): Array<{ name: string; args: Record<string, unknown> }> {
+  const out: Array<{ name: string; args: Record<string, unknown> }> = []
+  const t = ' ' + text.toLowerCase().replace(/\s+/g, ' ') + ' '
+  const wants = (words: string[]) => words.some((w) => t.includes(w))
+  // stats
+  if (wants(['server stats', 'server statistics', 'how many users', 'user count', 'how is the server', 'server health', 'site stats'])
+      || (wants(['stats', 'statistics']) && wants(['server', 'site', 'platform']))) {
+    out.push({ name: 'admin_stats', args: {} })
+  }
+  // list users
+  if (wants(['list users', 'list the users', 'show users', 'user list', 'all users', 'show me the users'])) {
+    out.push({ name: 'admin_list_users', args: {} })
+  }
+  // find a user by email
+  const findUser = /\bfind (?:the )?user\b[\w\s-]{0,30}?([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/i.exec(text)
+    || (wants(['who is', 'look up', 'search']) && /([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/.exec(text))
+  if (findUser) {
+    out.push({ name: 'admin_find_user', args: { email: findUser[1] } })
+  }
+  // audit
+  if (wants(['audit', 'admin actions', 'what have the admins', 'admin log'])) {
+    out.push({ name: 'admin_audit_tail', args: {} })
+  }
+  // maintenance
+  if (wants(['maintenance mode'])) {
+    const on = !wants(['off', 'disable', 'turn off', 'end'])
+    out.push({ name: 'admin_set_maintenance', args: { on } })
+  }
+  // suspend / reactivate / ban / unban / force logout by email
+  const targetEmail = /([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/.exec(text)?.[1]
+  if (targetEmail) {
+    if (wants(['ban', 'banned'])) out.push({ name: 'admin_ban_user', args: { user_id: targetEmail } })
+    else if (wants(['suspend', 'deactivate'])) out.push({ name: 'admin_suspend_user', args: { user_id: targetEmail } })
+    else if (wants(['reactivate', 'unsuspend', 'restore'])) out.push({ name: 'admin_reactivate_user', args: { user_id: targetEmail } })
+    else if (wants(['unban', 'lift the ban'])) out.push({ name: 'admin_unban_user', args: { user_id: targetEmail } })
+    else if (wants(['force logout', 'sign out every', 'log out everywhere', 'kill their sessions'])) out.push({ name: 'admin_force_logout', args: { user_id: targetEmail } })
+  }
+  // grants (owner-only in the executor, but the intent maps for all admins —
+  // the tool itself refuses non-owners loudly)
+  const grantEmail = (/\b(?:grant|make|promote)\b[\w\s-]{0,30}?admin\b[\w\s-]{0,30}?([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/i).exec(text)
+    || (/\b(?:grant|make|promote)\b[\w\s-]{0,30}?([\w.+-]+@[\w-]+(?:\.[\w-]+)+)[\w\s-]{0,30}?admin\b/i).exec(text)
+  if (grantEmail) out.push({ name: 'admin_grant_admin', args: { email: grantEmail[1], level: /readonly|read-only/.test(text) ? 'readonly' : 'admin' } })
+  const revokeGrantEmail = /\b(?:revoke|remove|demote)\b[\w\s-]{0,30}?admin\b[\w\s-]{0,30}?([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/i.exec(text)
+  if (revokeGrantEmail) out.push({ name: 'admin_revoke_admin', args: { email: revokeGrantEmail[1] } })
+  return out
 }

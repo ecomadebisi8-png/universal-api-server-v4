@@ -114,13 +114,40 @@ function jsonHTML(value) {
  * simply doesn't set useApiKey, so a global key preference never leaks a
  * user action through a key by accident... unless the user asked for it.
  */
+/* v4.8.7: a JWT-only route refuses an expired token even when a valid API key
+   is also present — refresh once and retry before telling the user. */
+async function tryRefreshOnce() {
+  if (!Store.refresh) return false
+  try {
+    const res = await fetch(`${Store.base}/api/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: Store.refresh }),
+    })
+    const data = await res.json().catch(() => null)
+    if (res.ok && data?.access_token) {
+      Store.token = data.access_token
+      if (data.refresh_token) Store.refresh = data.refresh_token
+      saveStore()
+      return true
+    }
+  } catch { /* the caller reports the original 401 */ }
+  return false
+}
+
 async function api(method, path, body, opts = {}) {
   const headers = { ...(opts.headers || {}) }
   if (body !== undefined && body !== null) headers['Content-Type'] = 'application/json'
   if (!opts.noAuth) {
-    if (Store.apiKey && (opts.useApiKey || Store.useKeyFirst)) headers['X-API-Key'] = Store.apiKey
-    else if (Store.token) headers['Authorization'] = `Bearer ${Store.token}`
-    else if (Store.apiKey) headers['X-API-Key'] = Store.apiKey
+    // v4.8.7: send BOTH credentials whenever both exist. The server prefers the
+    // JWT when it sees one, so user actions still run as the user, while
+    // key-only routes (and pages whose token just expired) keep working.
+    // Before, a "key first" preference sent ONLY the key, so JWT-only routes
+    // (profile, sessions, account settings…) answered
+    //   {"error":"Missing or invalid Authorization header"}
+    // while the rest of the console worked fine.
+    if (Store.token) headers['Authorization'] = `Bearer ${Store.token}`
+    if (Store.apiKey) headers['X-API-Key'] = Store.apiKey
   }
 
   const started = performance.now()
@@ -133,6 +160,12 @@ async function api(method, path, body, opts = {}) {
     })
   } catch (e) {
     return { status: 0, data: { error: 'Network error', message: String(e) }, ms: 0, raw: null, netError: true }
+  }
+  // v4.8.7: an expired JWT on a JWT-only route → refresh once, retry once
+  if (res.status === 401 && Store.token && Store.refresh && !opts.noRetry) {
+    if (await tryRefreshOnce()) {
+      return api(method, path, body, { ...opts, noRetry: true })
+    }
   }
   const ms = Math.round(performance.now() - started)
   let data = null

@@ -89,6 +89,8 @@ export type Bindings = {
   EXTERNAL_AI_API_KEY?: string
   EXTERNAL_AI_MODEL?: string
   AI_AGENT_MAX_STEPS?: string
+  /** v4.8.7: false = raw composed answers again (no conversational tail) */
+  AI_AGENT_SPEAK?: string
   AI_TOOL_KEYS_ENABLED?: string
   /** who_am_i — the caller's own identity + admin level */
   AI_TOOL_IDENTITY_ENABLED?: string
