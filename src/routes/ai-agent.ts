@@ -302,9 +302,15 @@ export async function agentHandler(c: any) {
   // numbers and even the key it just created. Only when no tool ran (pure
   // chat) does the model's own answer stand, and only when it isn't meta-talk.
   const composed = composeAnswer(steps)
-  if (composed) {
-    finalText = composed
-  } else if (looksMeta(finalText)) {
+    if (composed) {
+      finalText = composed
+    } else if (!finalText && steps.length) {
+      // every step failed and the model said nothing: say what broke, plainly
+      const failed = steps.filter((s) => !s.ok)
+      finalText = failed.length
+        ? `That did not work — ${failed.map((f) => `${f.tool} failed: ${f.summary}`).join('; ')}. Try a different value ("list my api keys" shows the ids you can revoke).`
+        : `The model gave no answer. (${steps.length} tool step(s) ran.)`
+    } else if (looksMeta(finalText)) {
     // meta-talk with no successful tool behind it: ask once for a real answer
     try {
       const retry = await think([...wire, { role: 'system', content: 'Answer the user directly in plain words. No JSON, no talk about tools.' }])

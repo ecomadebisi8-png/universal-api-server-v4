@@ -253,6 +253,12 @@ export function routeIntent(text: string): { name: string; args: Record<string, 
     if (named) args.name = named[1]
     return { name: 'create_api_key', args }
   }
+  // revoke a key BY ID (the id is what list_api_keys shows: "revoke key 4a99e0d5")
+  const revokeHit = /\b(?:revoke|delete|remove)\b[^.]{0,30}\bkey\b[^.]{0,20}\b([0-9a-f]{6,40})\b/i.exec(text)
+    || (/\b(?:revoke|delete|remove)\b[^.]{0,30}\bkey\b/i.test(t) && /\bid\b[^.]{0,10}([0-9a-f]{6,40})/i.exec(text))
+  if (revokeHit) {
+    return { name: 'revoke_api_key', args: { key_id: revokeHit[1] } }
+  }
   // list conversations
   if (wants(['list', 'show', 'my']) && /\b(conversations?|chats?)\b/.test(t) && !wants(['create', 'delete', 'new'])) {
     return { name: 'list_conversations', args: {} }

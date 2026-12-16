@@ -616,8 +616,19 @@ export async function updateApiKeyLastUsed(db: D1Database, keyId: string) {
 }
 
 export async function revokeApiKeyRow(db: D1Database, keyId: string, userId: string) {
-  const res = await db.prepare(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`).bind(keyId, userId).run()
-  return res.meta?.changes ?? 0
+  // exact match first; a truncation (the console shows the first 8 chars)
+  // still resolves via a unique prefix, so "revoke key 4a99e0d5" works
+  const exact = await db.prepare(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`).bind(keyId, userId).run()
+  if (exact.meta?.changes) return exact.meta.changes as number
+  if (keyId.length >= 6) {
+    const hit = await db.prepare(`SELECT id FROM api_keys WHERE user_id = ? AND id LIKE ? LIMIT 2`).bind(userId, `${keyId}%`).all()
+    const ids: string[] = (hit.results ?? []).map((r: any) => String(r.id))
+    if (ids.length === 1) {
+      const byPrefix = await db.prepare(`DELETE FROM api_keys WHERE id = ? AND user_id = ?`).bind(ids[0], userId).run()
+      return (byPrefix.meta?.changes as number) ?? 0
+    }
+  }
+  return 0
 }
 
 /* -- Apps (v3.5 multi-app namespacing) -- */
