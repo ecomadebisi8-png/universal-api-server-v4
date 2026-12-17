@@ -379,16 +379,21 @@ export async function agentHandler(c: any) {
         // TRUTH GUARDRAIL (v4.8.7): a spoken paraphrase may claim success for a
         // step that actually failed (caught live: "I revoked the key" for a
         // miss). When anything failed, the REAL status is appended, always.
-        const failedSteps = steps.filter((s) => !s.ok)
-        if (failedSteps.length) {
-          const truthLines = failedSteps.map((f) => {
-            const why = typeof f.content === 'string' ? f.content.slice(0, 160) : String(f.content ?? '')
-            return `⚠ ${f.tool} failed: ${f.summary}${why && !why.includes(f.summary) ? ` — ${why}` : ''}`
-          })
-          finalText = `${spokenText}\n\n${truthLines.join('\n')}`
-        } else {
-          finalText = spokenText
+        // A created key is likewise ALWAYS shown — it is returned exactly once,
+        // so a paraphrase that hides it would lose the key forever.
+        const append: string[] = []
+        for (const s of steps) {
+          if (!s.ok) {
+            const why = typeof s.content === 'string' ? s.content.slice(0, 160) : String(s.content ?? '')
+            append.push(`⚠ ${s.tool} failed: ${s.summary}${why && !why.includes(s.summary) ? ` — ${why}` : ''}`)
+          } else if (s.tool === 'create_api_key') {
+            try {
+              const made = JSON.parse(String(s.content ?? '{}'))
+              if (made?.key) append.push(`Key: ${made.key}${made.id ? `\nIts id (for revoking later): ${String(made.id).slice(0, 8)}` : ''}\nSave it now — it is shown once and cannot be recovered.`)
+            } catch { /* the model's paraphrase carries it */ }
+          }
         }
+        finalText = append.length ? `${spokenText}\n\n${append.join('\n')}` : spokenText
       } else {
         console.warn('[AGENT SPEAK] rejected the spoken answer:', JSON.stringify(spokenText.slice(0, 200)))
       }

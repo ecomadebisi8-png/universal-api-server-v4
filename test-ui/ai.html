@@ -107,6 +107,13 @@
           <button class="btn primary" onclick="askAgent()">Ask</button>
           <button class="btn ghost" onclick="askAgent('what is my ai quota today?')">Quota</button>
           <button class="btn ghost" onclick="askAgent('list my api keys')">List keys</button>
+          <button class="btn ghost" onclick="askAgent('who am i')">Who am I</button>
+        </div>
+        <div class="row" id="agent-admin-row" style="display:none">
+          <span class="hint">admin tools (only you can see these):</span>
+          <button class="btn ghost" style="flex:none" onclick="askAgent('server stats')">Server stats</button>
+          <button class="btn ghost" style="flex:none" onclick="askAgent('list users')">List users</button>
+          <button class="btn ghost" style="flex:none" onclick="askAgent('who am i')">My admin level</button>
         </div>
         <div class="divider"></div>
         <div class="chat-thread" id="agent-thread"><div class="console-empty">// tool steps and answers appear here</div></div>
@@ -623,13 +630,19 @@ async function sendChat() {
   let agentBusy = false
 
   async function loadAgentTools() {
-    if (!Store.token) return toast('err', 'Sign in first', 'Capture a token on the auth page')
-    const r = await api('GET', '/api/v1/ai/tools')
-    consoleLog('console', 'GET', '/api/v1/ai/tools', r)
-    const hint = document.getElementById('agent-tools-hint')
-    if (r.status !== 200) { hint.textContent = r.data?.error ?? 'tools unavailable'; return }
-    const names = (r.data?.tools ?? []).map((t) => t.name ?? t.function?.name).filter(Boolean)
-    hint.textContent = `${names.length} tools live${r.data?.enabled === false ? ' (disabled)' : ''}: ${names.join(', ')} · max ${r.data?.max_steps ?? '?'} steps`
+    try {
+      const r = await api('GET', '/api/v1/ai/tools')
+      consoleLog('console', 'GET', '/api/v1/ai/tools', r)
+      const names = (r.data?.tools ?? []).map((x) => x.name)
+      const adminNames = names.filter((n) => String(n).startsWith('admin_'))
+      const row = document.getElementById('agent-admin-row')
+      if (row) row.style.display = adminNames.length ? 'flex' : 'none'
+      const hint = document.getElementById('agent-tools-hint')
+      if (hint) hint.textContent = `${names.length} tools for your account${adminNames.length ? ` · ${adminNames.length} admin tools (level ${r.data?.admin})` : ''}`
+      toast('ok', 'Tools loaded', `${names.length} available${adminNames.length ? `, including ${adminNames.length} admin tools` : ''}`)
+    } catch (e) {
+      toast('err', 'Could not load tools', String(e))
+    }
   }
 
   function agentStepLine(s) {
@@ -664,9 +677,12 @@ async function sendChat() {
     for (const s of steps) thread.appendChild(agentStepLine(s))
     const answer = document.createElement('div')
     answer.style.cssText = 'padding:6px 0;color:var(--foreground);font-size:14px;white-space:pre-wrap'
-    answer.textContent = r.status === 200
+    // v4.8.7: the server's real message (a 500 says WHAT failed, not just
+    // "Internal Server Error"), plus a retry hint
+    const errText = r.status === 200
       ? `agent: ${r.data?.reply || '(no answer — check the steps above)'}${steps.length ? `  [${steps.length} tool step${steps.length === 1 ? '' : 's'}]` : ''}`
-      : `agent error (${r.status}): ${r.data?.error ?? 'failed'}`
+      : `agent error (${r.status}): ${r.data?.message ?? r.data?.error ?? 'the server said nothing'}${r.status >= 500 ? ' — this is a server bug, it is safe to try again' : ''}`
+    answer.textContent = errText
     thread.appendChild(answer)
     thread.scrollTop = thread.scrollHeight
     box.value = ''

@@ -338,6 +338,13 @@
   async function me() {
     const r = await api('GET', '/api/v1/auth/me')
     consoleLog('console', 'GET', '/api/v1/auth/me', r)
+    // v4.8.7: /auth/me is JWT-only. Both credentials are sent automatically,
+    // and an expired token is refreshed once — so a 401 here means the session
+    // is really gone (or you only have an API key, which has no session).
+    if (r.status === 401) {
+      renderCards('me-grid', [], [])
+      return toast('err', 'No valid session', r.data?.error ?? 'Log in again on this page (or capture a fresh token)')
+    }
     const u = r.data && (r.data.user || r.data)
     const row = u && u.email ? u : null
     renderCards('me-grid', row ? [row] : [], [
