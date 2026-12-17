@@ -48,7 +48,7 @@ import { publishEvent } from '../lib/events'
 import { createDefaultKeyForUser, getDefaultKeyPlain } from '../lib/default-key'
 import { checkPasswordBreached, hibpEnabled } from '../lib/hibp'
 import { emailDeliveryConfigured, otpEmailHtml, sendEmail, welcomeEmailHtml } from '../lib/email'
-import { assertTokenFresh } from '../middleware/auth'
+import { assertTokenFresh, jwtAuth } from '../middleware/auth'
 import {
   accountDeleteSchema,
   changePasswordSchema,
@@ -337,14 +337,8 @@ auth.post('/logout', async (c) => {
 
 /* -- Logout everywhere (all refresh tokens + every access token) -- */
 auth.post('/logout-all', async (c) => {
-  const authHeader = c.req.header('Authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
-  }
-  const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
-  if (!payload) {
-    return c.json({ error: 'Invalid or expired token' }, 401)
-  }
+  const payload = c.get('user')
+  if (!payload) return c.json({ error: 'Missing or invalid Authorization header' }, 401)
   const stale = await assertTokenFresh(c, payload)
   if (stale) return stale
   await deleteAllUserRefreshTokens(c.env.DB, payload.sub)
@@ -358,14 +352,8 @@ auth.post('/logout-all', async (c) => {
 
 /* -- Change password (revokes all refresh tokens + all access tokens) -- */
 auth.post('/change-password', async (c) => {
-  const authHeader = c.req.header('Authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
-  }
-  const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
-  if (!payload) {
-    return c.json({ error: 'Invalid or expired token' }, 401)
-  }
+  const payload = c.get('user')
+  if (!payload) return c.json({ error: 'Missing or invalid Authorization header' }, 401)
   const stale = await assertTokenFresh(c, payload)
   if (stale) return stale
 
@@ -399,16 +387,24 @@ auth.post('/change-password', async (c) => {
 })
 
 /* -- Me (protected) -- */
-auth.get('/me', async (c) => {
-  const authHeader = c.req.header('Authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
-  }
+/* v4.8.7: identity routes accept the JWT first and the API key as the
+   fallback (jwtAuth binds either) — no more hand-rolled Bearer checks
+   that refused a perfectly valid key. */
+auth.use('/me', jwtAuth)
+auth.use('/logout-all', jwtAuth)
+auth.use('/change-password', jwtAuth)
+auth.use('/sessions', jwtAuth)
+auth.use('/sessions/:id', jwtAuth)
+auth.use('/account', jwtAuth)
+auth.use('/send-otp', jwtAuth)
+auth.use('/verify-otp', jwtAuth)
 
-  const token = authHeader.slice(7)
-  const payload = await verifyJWT(token, c.env.JWT_SECRET, 'access')
+auth.get('/me', async (c) => {
+  // v4.8.7: jwtAuth binds the JWT first and the API key as the fallback, so
+  // this route no longer demands a Bearer header by hand
+  const payload = c.get('user')
   if (!payload) {
-    return c.json({ error: 'Invalid or expired token' }, 401)
+    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
   }
   const stale = await assertTokenFresh(c, payload)
   if (stale) return stale
@@ -625,14 +621,8 @@ auth.post('/reset', async (c) => {
 
 /* -- Sessions: your live devices (v4.1) -- */
 auth.get('/sessions', async (c) => {
-  const authHeader = c.req.header('Authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
-  }
-  const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
-  if (!payload) {
-    return c.json({ error: 'Invalid or expired token' }, 401)
-  }
+  const payload = c.get('user')
+  if (!payload) return c.json({ error: 'Missing or invalid Authorization header' }, 401)
   const stale = await assertTokenFresh(c, payload)
   if (stale) return stale
 
@@ -654,14 +644,8 @@ auth.get('/sessions', async (c) => {
 
 /* -- Sign out one device (v4.1) -- */
 auth.delete('/sessions/:id', async (c) => {
-  const authHeader = c.req.header('Authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
-  }
-  const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
-  if (!payload) {
-    return c.json({ error: 'Invalid or expired token' }, 401)
-  }
+  const payload = c.get('user')
+  if (!payload) return c.json({ error: 'Missing or invalid Authorization header' }, 401)
   const stale = await assertTokenFresh(c, payload)
   if (stale) return stale
 
@@ -675,14 +659,8 @@ auth.delete('/sessions/:id', async (c) => {
 
 /* -- Self-serve account deletion (v4.1) -- */
 auth.delete('/account', async (c) => {
-  const authHeader = c.req.header('Authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
-  }
-  const payload = await verifyJWT(authHeader.slice(7), c.env.JWT_SECRET, 'access')
-  if (!payload) {
-    return c.json({ error: 'Invalid or expired token' }, 401)
-  }
+  const payload = c.get('user')
+  if (!payload) return c.json({ error: 'Missing or invalid Authorization header' }, 401)
   const stale = await assertTokenFresh(c, payload)
   if (stale) return stale
 

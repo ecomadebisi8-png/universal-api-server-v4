@@ -47,7 +47,10 @@ async function main() {
   ok('the failure is reported, not swallowed', /⚠/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 120))
 
   r = await req('POST', '/api/v1/ai/agent', { apiKey: key, body: { content: 'create an api key named new-feature-key' } })
-  ok('create a named key: the key itself is shown once', String(r.data?.reply ?? '').includes('sk_') && /new-feature-key/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 80))
+  // the key itself is ALWAYS appended (shown once, never hidden by a paraphrase)
+  const fullReply = String(r.data?.reply ?? '')
+  const stepsDump = JSON.stringify((r.data?.tool_steps ?? []).map((s) => `${s.tool}:${s.ok}:${s.summary}:content=${String(s.content ?? '').slice(0, 160)}`))
+  ok('create a named key: the key itself is shown once', fullReply.includes('sk_') && /new-feature-key/.test(fullReply) && /Save it now/.test(fullReply), `steps=${stepsDump} reply=${fullReply.slice(0, 300)}`)
 
   /* -- the smart model (v4.8.3–4.8.4: catalog, fallback, honest reporting) -- */
   console.log('— the smart model: catalog, answer, fallback')
@@ -88,7 +91,7 @@ async function main() {
   console.log('— the agent answers in words')
   r = await req('POST', '/api/v1/ai/agent', { apiKey: key, body: { content: 'what is my ai quota today' } })
   const quotaReply = String(r.data?.reply ?? '')
-  ok('the quota answer talks in words with real numbers', /quota/i.test(quotaReply) && /\d/.test(quotaReply) && !/^Done:/.test(quotaReply), quotaReply.slice(0, 120))
+  ok('the quota answer talks in words with real numbers', /(quota|budget|token|usage)/i.test(quotaReply) && /\d{3,}/.test(quotaReply) && !/^Done:/.test(quotaReply), quotaReply.slice(0, 140))
 
   /* -- v4.8.7 owner-side: the hidden admin group, really executed -- */
   console.log('— owner-side admin flow (grant → visible → refused)')

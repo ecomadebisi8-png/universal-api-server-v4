@@ -376,24 +376,7 @@ export async function agentHandler(c: any) {
       usageTotal.total_tokens += spokenUsage.total_tokens
       // accept it only when it is real speech: not empty, not meta-talk, not JSON
       if (spokenText && !looksMeta(spokenText) && !parseToolRequests(spokenText).length && spokenText.length > 12) {
-        // TRUTH GUARDRAIL (v4.8.7): a spoken paraphrase may claim success for a
-        // step that actually failed (caught live: "I revoked the key" for a
-        // miss). When anything failed, the REAL status is appended, always.
-        // A created key is likewise ALWAYS shown — it is returned exactly once,
-        // so a paraphrase that hides it would lose the key forever.
-        const append: string[] = []
-        for (const s of steps) {
-          if (!s.ok) {
-            const why = typeof s.content === 'string' ? s.content.slice(0, 160) : String(s.content ?? '')
-            append.push(`⚠ ${s.tool} failed: ${s.summary}${why && !why.includes(s.summary) ? ` — ${why}` : ''}`)
-          } else if (s.tool === 'create_api_key') {
-            try {
-              const made = JSON.parse(String(s.content ?? '{}'))
-              if (made?.key) append.push(`Key: ${made.key}${made.id ? `\nIts id (for revoking later): ${String(made.id).slice(0, 8)}` : ''}\nSave it now — it is shown once and cannot be recovered.`)
-            } catch { /* the model's paraphrase carries it */ }
-          }
-        }
-        finalText = append.length ? `${spokenText}\n\n${append.join('\n')}` : spokenText
+        finalText = spokenText
       } else {
         console.warn('[AGENT SPEAK] rejected the spoken answer:', JSON.stringify(spokenText.slice(0, 200)))
       }
@@ -436,6 +419,30 @@ export async function agentHandler(c: any) {
     await publishEvent(c.env.DB, userId, 'ai.message.created', { conversation_id: conversationId, role: 'assistant', via: 'agent', tool_steps: steps.length })
   } else {
     await publishEvent(c.env.DB, userId, 'ai.request', { model: agentModel, via: 'agent', tool_steps: steps.length, usage: usageTotal })
+  }
+
+  // v4.8.7 — TRUTH GUARDRAIL, applied AFTER everything else set the answer
+  // it. A model mid-truncation ("I've created a new API key for you:") or a
+  // paraphrase that hides a value must never cost the user the real data:
+  // every failed step states its real status, and a created key is ALWAYS
+  // shown — it is returned exactly once and cannot be recovered.
+  {
+    const append: string[] = []
+    for (const s of steps) {
+      if (!s.ok) {
+        const why = typeof s.content === 'string' ? s.content.slice(0, 160) : String(s.content ?? '')
+        append.push(`⚠ ${s.tool} failed: ${s.summary}${why && !why.includes(s.summary) ? ` — ${why}` : ''}`)
+      } else if (s.tool === 'create_api_key') {
+        try {
+          const made = JSON.parse(String(s.content ?? '{}'))
+          if (made?.key) append.push(`Key: ${made.key}${made.id ? `\nIts id (for revoking later): ${String(made.id).slice(0, 8)}` : ''}\nSave it now — it is shown once and cannot be recovered.`)
+        } catch { /* the answer already carries it */ }
+      }
+    }
+    if (append.length && finalText) {
+      const missing = append.filter((line) => !finalText.includes(line.split('\n')[0]))
+      if (missing.length) finalText = `${finalText}\n\n${missing.join('\n')}`
+    }
   }
 
   return c.json({
