@@ -235,6 +235,9 @@ export interface HitRow {
   position: number
   text: string
   score: number
+  /** v4.9.2 shadow mode: the Vectorize-vs-D1 comparison, carried on the top
+      hit so the suite can prove the two engines agree before the cut-over */
+  shadow?: { vectorize_ids: string[]; d1_ids: string[]; overlap: number }
 }
 
 
@@ -265,42 +268,180 @@ export function keywordBonus(query: string, chunk: string): number {
   return hits / words.length
 }
 
+/** v4.9.2: which retrieval engine answers. Read per request (a kill switch,
+    not a boot constant): 'off' = the D1 cosine scan (the v4.9.0 behaviour,
+    also the default when the var is unset), 'shadow' = run BOTH, answer from
+    D1 and report the comparison, 'on' = Vectorize only. */
+export function vectorizeMode(env: any): 'off' | 'shadow' | 'on' {
+  const v = String(env?.RAG_VECTORIZE ?? '').toLowerCase()
+  if (v === 'on' || v === 'vectorize') return 'on'
+  if (v === 'shadow') return 'shadow'
+  return 'off'
+}
+
+/** Batch-upsert chunk embeddings into the Vectorize index. The metadata
+    carries ownership + document scope so the query filter enforces what the
+    SQL used to. Best-effort: a Vectorize blip never fails an upload — the
+    D1 rows stay the source of truth and the D1 engine still answers. */
+export async function upsertVectors(
+  env: any,
+  entries: { chunkId: string; userId: string; docId: string; position: number; values: number[] }[]
+): Promise<void> {
+  if (!env?.VECTORIZE || entries.length === 0) return
+  try {
+    for (let i = 0; i < entries.length; i += 100) {
+      const batch = entries.slice(i, i + 100).map((e) => ({
+        id: e.chunkId,
+        values: e.values,
+        metadata: { user_id: e.userId, doc_id: e.docId, position: e.position },
+      }))
+      await env.VECTORIZE.insert(batch)
+    }
+  } catch (e) {
+    // a Vectorize blip never fails an upload — the D1 rows are the source of
+    // truth and the D1 engine still answers
+    console.warn('[DOCS] vectorize upsert failed:', e instanceof Error ? e.message : String(e))
+  }
+}
+
+/** Drop a document's vectors from the index (the D1 rows are already gone). */
+export async function deleteVectors(env: any, ids: string[]): Promise<void> {
+  if (!env?.VECTORIZE || ids.length === 0) return
+  try {
+    await env.VECTORIZE.deleteByIds(ids)
+  } catch {
+    // the D1 rows are already deleted; a leftover index row only matters when
+    // the same chunk id is re-inserted (upsert overwrites), so stay quiet
+  }
+}
+
+/** The chunk ids a document owns (for the Vectorize delete). */
+export async function listDocChunkIds(db: D1Database, userId: string, docId: string): Promise<string[]> {
+  const { results } = await db.prepare(
+    `SELECT id FROM ai_doc_chunks WHERE user_id = ? AND doc_id = ?`
+  ).bind(userId, docId).all<{ id: string }>()
+  return (results ?? []).map((r) => r.id)
+}
+
+/** Fetch chunk rows by id, ownership enforced in SQL — the index's metadata
+    is untrusted, the WHERE is the guard. */
+async function fetchChunkRows(db: D1Database, userId: string, ids: string[]): Promise<HitRow[]> {
+  const rows: HitRow[] = []
+  for (let i = 0; i < ids.length; i += 40) {
+    const batch = ids.slice(i, i + 40)
+    const placeholders = batch.map(() => '?').join(',')
+    const { results } = await db.prepare(
+      `SELECT v.chunk_id, v.doc_id, d.title, c.position, c.text
+       FROM ai_doc_vectors v JOIN ai_doc_chunks c ON c.id = v.chunk_id JOIN ai_docs d ON d.id = v.doc_id
+       WHERE v.user_id = ? AND v.chunk_id IN (${placeholders})`
+    ).bind(userId, ...batch).all<{ chunk_id: string; doc_id: string; title: string; position: number; text: string }>()
+    for (const r of results ?? []) {
+      rows.push({ chunk_id: r.chunk_id, doc_id: r.doc_id, title: r.title, position: r.position, text: r.text, score: 0 })
+    }
+  }
+  return rows
+}
+
 /** Nearest chunks by cosine, across the caller's whole library or one doc.
     Loading the user's vectors and scoring in the Worker is honest at this
-    size; a Vectorize index replaces only this function when it matters. */
+    size; the Vectorize index is the same 1024-dim space, so only this
+    function changes when RAG_VECTORIZE moves off 'off'. */
 export async function searchChunks(
   db: D1Database,
   userId: string,
   queryVec: number[],
-  opts: { docId?: string; limit?: number; query?: string } = {}
+  opts: { docId?: string; limit?: number; query?: string; env?: any } = {}
 ): Promise<HitRow[]> {
   const limit = Math.min(Math.max(opts.limit ?? 5, 1), 12)
-  const sql = opts.docId
-    ? `SELECT v.chunk_id, v.doc_id, v.embedding, d.title, c.position, c.text
-       FROM ai_doc_vectors v JOIN ai_doc_chunks c ON c.id = v.chunk_id JOIN ai_docs d ON d.id = v.doc_id
-       WHERE v.user_id = ? AND v.doc_id = ?`
-    : `SELECT v.chunk_id, v.doc_id, v.embedding, d.title, c.position, c.text
-       FROM ai_doc_vectors v JOIN ai_doc_chunks c ON c.id = v.chunk_id JOIN ai_docs d ON d.id = v.doc_id
-       WHERE v.user_id = ?`
-  const binds = opts.docId ? [userId, opts.docId] : [userId]
-  const { results } = await db.prepare(sql).bind(...binds).all<{ chunk_id: string; doc_id: string; embedding: string; title: string; position: number; text: string }>()
-  const q = decodeEmbedding(encodeEmbedding(queryVec))
-  const scored = (results ?? []).map((r) => {
-    const dense = cosine(q, decodeEmbedding(r.embedding))
-    // hybrid: dense semantics + a lexical nudge (weight 0.18 — enough to win
-    // near-ties, never enough to outrank a genuinely better vector match)
-    const lex = opts.query ? keywordBonus(opts.query, r.text) : 0
-    return {
-      chunk_id: r.chunk_id,
-      doc_id: r.doc_id,
-      title: r.title,
-      position: r.position,
-      text: r.text,
-      score: dense + 0.18 * lex,
+  const denseSearch = async (): Promise<HitRow[]> => {
+    const sql = opts.docId
+      ? `SELECT v.chunk_id, v.doc_id, v.embedding, d.title, c.position, c.text
+         FROM ai_doc_vectors v JOIN ai_doc_chunks c ON c.id = v.chunk_id JOIN ai_docs d ON d.id = v.doc_id
+         WHERE v.user_id = ? AND v.doc_id = ?`
+      : `SELECT v.chunk_id, v.doc_id, v.embedding, d.title, c.position, c.text
+         FROM ai_doc_vectors v JOIN ai_doc_chunks c ON c.id = v.chunk_id JOIN ai_docs d ON d.id = v.doc_id
+         WHERE v.user_id = ?`
+    const binds = opts.docId ? [userId, opts.docId] : [userId]
+    const { results } = await db.prepare(sql).bind(...binds).all<{ chunk_id: string; doc_id: string; embedding: string; title: string; position: number; text: string }>()
+    const q = decodeEmbedding(encodeEmbedding(queryVec))
+    const scored = (results ?? []).map((r) => {
+      const dense = cosine(q, decodeEmbedding(r.embedding))
+      // hybrid: dense semantics + a lexical nudge (weight 0.18 — enough to win
+      // near-ties, never enough to outrank a genuinely better vector match)
+      const lex = opts.query ? keywordBonus(opts.query, r.text) : 0
+      return {
+        chunk_id: r.chunk_id,
+        doc_id: r.doc_id,
+        title: r.title,
+        position: r.position,
+        text: r.text,
+        score: dense + 0.18 * lex,
+      }
+    })
+    scored.sort((a, b) => b.score - a.score)
+    return scored.slice(0, limit)
+  }
+
+  const mode = vectorizeMode(opts.env)
+  if (mode === 'off' || !opts.env?.VECTORIZE) return denseSearch()
+
+  // the index query: the same filter semantics as the SQL, scored by the index
+  const vectorizeSearch = async (): Promise<{ hits: HitRow[]; error: string | null }> => {
+    try {
+      const filter: Record<string, string> = { user_id: userId }
+      if (opts.docId) filter.doc_id = opts.docId
+      const res = await opts.env.VECTORIZE.query(queryVec, {
+        topK: limit,
+        filter,
+        returnMetadata: true,
+      })
+      const matches = res?.matches ?? []
+      const rows = matches.length ? await fetchChunkRows(db, userId, matches.map((m: { id: string }) => m.id)) : []
+      const byId = new Map<string, number>(matches.map((m: { id: string; score: number }) => [m.id, m.score]))
+      const hits = rows.map((r) => ({
+        ...r,
+        score: (byId.get(r.chunk_id) ?? 0) + 0.18 * (opts.query ? keywordBonus(opts.query, r.text) : 0),
+      }))
+      hits.sort((a, b) => b.score - a.score)
+      return { hits: hits.slice(0, limit), error: null }
+    } catch (e) {
+      return { hits: [], error: e instanceof Error ? e.message : String(e) }
     }
-  })
-  scored.sort((a, b) => b.score - a.score)
-  return scored.slice(0, limit)
+  }
+
+  if (mode === 'on') {
+    const { hits, error } = await vectorizeSearch()
+    if (error) {
+      // the index blipped: the D1 scan is the source of truth, fall back loudly
+      console.warn('[DOCS] vectorize query failed, D1 fallback:', error)
+      return denseSearch()
+    }
+    return hits
+  }
+
+  // shadow: D1 keeps answering (the proven path) and the comparison rides
+  // along on the top hit, so the suite can prove the engines agree first
+  const d1 = await denseSearch()
+  const { hits: vz, error: vzError } = await vectorizeSearch()
+  const vzIds = vz.map((h) => h.chunk_id)
+  const d1Ids = d1.map((h) => h.chunk_id)
+  const shared = vzIds.filter((id) => d1Ids.includes(id)).length
+  const overlap = shared / Math.max(1, Math.min(vzIds.length, d1Ids.length))
+  // NOTE (v4.9.2 bring-up): the index is EVENTUALLY consistent — a freshly
+  // indexed document's vectors can take a minute to answer a query. That is
+  // why shadow mode answers from D1 and only reports the comparison.
+  if (d1[0]) {
+    d1[0] = {
+      ...d1[0],
+      shadow: {
+        vectorize_ids: vzIds,
+        d1_ids: d1Ids,
+        overlap: Number(overlap.toFixed(2)),
+        ...(vzError ? { error: vzError } : {}),
+      },
+    }
+  }
+  return d1
 }
 
 export async function deleteDocCascade(db: D1Database, userId: string, docId: string) {

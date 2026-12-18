@@ -356,7 +356,7 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
         const first = ((emb as any)?.data ?? [])[0]
         const qvec = first?.embedding ?? first
         if (!Array.isArray(qvec)) return { ok: false, content: 'The embedding model is unavailable right now.', summary: 'embed down' }
-        const hits = await searchChunks(ctx.env.DB, ctx.userId, qvec as number[], { docId, limit: Math.min(Number(args.limit ?? 4), 8), query })
+        const hits = await searchChunks(ctx.env.DB, ctx.userId, qvec as number[], { docId, limit: Math.min(Number(args.limit ?? 4), 8), query, env: ctx.env })
         if (hits.length === 0) return { ok: false, content: `Nothing about "${query}" was found in your documents.`, summary: 'no hits' }
         return {
           ok: true,

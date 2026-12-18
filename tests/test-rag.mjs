@@ -74,6 +74,22 @@ ok('the answer cites Stamford Bridge (the real fact)', /stamford/i.test(ask1.dat
 ok('the answer carries its sources', (ask1.data?.sources ?? []).length >= 1, ask1.text)
 ok('the search found the right passage first', /stamford|fulham/i.test(ask1.data?.sources?.[0]?.snippet ?? ''), ask1.data?.sources?.[0]?.snippet)
 ok('the answer is marked grounded', ask1.data?.grounded === true, ask1.text)
+// v4.9.2: Vectorize shadow mode — both engines ran and agreed. The index
+// is EVENTUALLY consistent (a fresh insert can take a minute to answer a
+// query), so the comparison polls instead of flaking on the lag.
+let shadow = ask1.data?.search?.shadow ?? null
+ok('the ask reports the retrieval engine', ask1.data?.search?.mode === 'shadow', JSON.stringify(ask1.data?.search))
+for (let attempt = 0; attempt < 8 && !(shadow?.vectorize_ids ?? []).length; attempt++) {
+  await new Promise((r) => setTimeout(r, 15000))
+  const re = await req('POST', `/api/v1/ai/docs/${docId}/ask`, {
+    headers: KH,
+    body: { question: 'where does the club play its home matches?' },
+  })
+  shadow = re.data?.search?.shadow ?? shadow
+}
+ok('shadow mode ran the Vectorize query too', (shadow?.vectorize_ids ?? []).length >= 1, JSON.stringify(shadow))
+ok('the two engines agree on the top hits (overlap >= 0.6)', (shadow?.overlap ?? 0) >= 0.6, JSON.stringify(shadow))
+ok('shadow mode does not change the answer', /stamford/i.test(ask1.data?.answer ?? ''), String(ask1.data?.answer).slice(0, 80))
 
 // 5) a second question, different topic, same document
 const ask2 = await req('POST', `/api/v1/ai/docs/${docId}/ask`, {

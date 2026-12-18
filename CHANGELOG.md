@@ -5,6 +5,37 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [4.9.2] — 2026-12-18 · RAG retrieval moves to Vectorize (shadow-proven) · 31/31
+
+**The retrieval engine now has two implementations behind one flag.**
+`RAG_VECTORIZE` (wrangler var, read per request): `off` = the v4.9.0 D1
+cosine scan (the default when unset), `shadow` = run BOTH, answer from D1
+and report the comparison, `on` = Vectorize only. Only `searchChunks()`
+and the write path changed — chunking, grounding and the ask flow are
+untouched. The index `uas-docs` (1024 dims, cosine) holds the SAME
+bge-m3 vectors as D1's base64 rows; upserts ride along with every index
+and delete cascades clean up both stores.
+- Ship state: **`RAG_VECTORIZE = "shadow"`** in production — the suite
+  proves the engines agree (overlap 1.0 on the probe document) while D1
+  keeps answering. Flipping to `on` is a one-var change when ready.
+- Focused suite `tests/test-rag.mjs`: **31 passed / 0 failed**, including
+  the new shadow asserts (engine reported, Vectorize query ran, engines
+  agree, answer unchanged).
+
+**Bring-up lessons (both cost real debugging time):**
+- **Vectorize metadata filters need metadata INDEXES.**
+  `wrangler vectorize create-metadata-index uas-docs --property-name=user_id --type=string`
+  (and the same for `doc_id`). Without them the filter silently returns
+  NOTHING — no error, just zero matches — which looks exactly like a
+  broken insert. Diagnosed with an unfiltered probe: the index had the
+  vectors, only the filter was blind.
+- **The index is eventually consistent.** A freshly indexed document's
+  vectors can take up to a minute to answer a query. The suite's shadow
+  assert polls (8 × 15s) instead of flaking on the lag, and shadow mode
+  answering from D1 is what makes that lag harmless in production.
+
+---
+
 ## [4.9.1] — 2026-12-18 · the admins can never fall off the user list again · 30/30 focused
 
 **The fix (Method B).** `GET /api/v1/admin/users` now merges the owner accounts

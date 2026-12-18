@@ -30,6 +30,7 @@ import {
   chunkText,
   countDocRows,
   deleteDocCascade,
+  deleteVectors,
   encodeEmbedding,
   ensureDocTables,
   extractDocText,
@@ -37,10 +38,13 @@ import {
   insertChunk,
   insertDoc,
   insertVector,
+  listDocChunkIds,
   listDocRows,
   markDocFailed,
   markDocReady,
   searchChunks,
+  upsertVectors,
+  vectorizeMode,
 } from '../lib/ai-docs'
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>()
@@ -90,7 +94,10 @@ app.delete('/:id', async (c) => {
   const who = caller(c)
   const doc = await getDocRow(c.env.DB, who.userId ?? '', c.req.param('id'))
   if (!doc) return c.json({ error: 'Document not found (must be one you own)' }, 404)
+  // v4.9.2: read the chunk ids BEFORE the cascade (the index rows go too)
+  const chunkIds = await listDocChunkIds(c.env.DB, who.userId ?? '', doc.id)
   await deleteDocCascade(c.env.DB, who.userId ?? '', doc.id)
+  await deleteVectors(c.env, chunkIds)
   await publishEvent(c.env.DB, who.userId ?? '', 'ai.doc_deleted', { doc_id: doc.id })
   return c.json({ status: 'ok', deleted: doc.id })
 })
@@ -138,17 +145,22 @@ app.post('/', async (c) => {
       return c.json({ error: 'That document had no usable text (too short after chunking)' }, 400)
     }
     // embed every chunk (batched, in the order they were chunked)
-    const vecs: number[][] = []
-    for (let i = 0; i < chunks.length; i += 16) {
-      vecs.push(...await embedTexts(c, chunks.slice(i, i + 16).map((x) => x.text)))
-    }
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkId = await insertChunk(c.env.DB, who.userId, docId, chunks[i])
-      const vec = vecs[i]
-      if (Array.isArray(vec) && vec.length > 0) {
-        await insertVector(c.env.DB, who.userId, docId, chunkId, encodeEmbedding(vec))
-      }
-    }
+      const vecs: number[][] = []
+        for (let i = 0; i < chunks.length; i += 16) {
+        vecs.push(...await embedTexts(c, chunks.slice(i, i + 16).map((x) => x.text)))
+        }
+      const indexEntries: { chunkId: string; userId: string; docId: string; position: number; values: number[] }[] = []
+        for (let i = 0; i < chunks.length; i++) {
+        const chunkId = await insertChunk(c.env.DB, who.userId, docId, chunks[i])
+        const vec = vecs[i]
+          if (Array.isArray(vec) && vec.length > 0) {
+          await insertVector(c.env.DB, who.userId, docId, chunkId, encodeEmbedding(vec))
+          // v4.9.2: the index rides along — same vectors, same 1024-dim space.
+          // Best-effort: if Vectorize is down the D1 rows are still the truth.
+          indexEntries.push({ chunkId, userId: who.userId, docId, position: chunks[i].position, values: vec })
+          }
+        }
+      await upsertVectors(c.env, indexEntries)
     await markDocReady(c.env.DB, docId, chunks.length)
     await publishEvent(c.env.DB, who.userId, 'ai.doc_indexed', { doc_id: docId, chunks: chunks.length, kind })
     return c.json({
@@ -188,8 +200,9 @@ app.post('/:id/ask', async (c) => {
   // 1) embed the question with the query instruction (bge does better with it)
   const qvec = (await embedTexts(c, [EMBED_QUERY_PREFIX + question]))[0]
   if (!qvec?.length) return c.json({ error: 'The embedding model is unavailable right now' }, 502)
-  // 2) the nearest passages
-  const hits = await searchChunks(c.env.DB, who.userId, qvec, { docId: doc.id, limit: 5, query: question })
+  // 2) the nearest passages (v4.9.2: the engine is chosen per request by
+    //    RAG_VECTORIZE — 'shadow' runs D1 + Vectorize and reports the comparison)
+  const hits = await searchChunks(c.env.DB, who.userId, qvec, { docId: doc.id, limit: 5, query: question, env: c.env })
   const best = hits[0]?.score ?? 0
   if (hits.length === 0 || best < 0.25) {
     // honesty first: no relevant passage, no invented answer
@@ -241,6 +254,12 @@ app.post('/:id/ask', async (c) => {
       chunk_id: h.chunk_id, title: h.title, position: h.position, score: Number(h.score.toFixed(3)),
       snippet: h.text.slice(0, 240),
     })),
+    // v4.9.2: which engine answered, and (in shadow mode) the proof both
+    // engines agreed — the suite asserts on this before the 'on' cut-over
+    search: {
+      mode: vectorizeMode(c.env),
+      ...(hits[0]?.shadow ? { shadow: hits[0].shadow } : {}),
+    },
     usage,
     conversation_id: conversationId,
   })

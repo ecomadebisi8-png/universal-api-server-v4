@@ -15,6 +15,15 @@ export type JWTPayload = {
   [key: string]: unknown
 }
 
+/** v4.9.2: the RAG vector index — a structural type so the optional
+ *  binding compiles without @cloudflare/workers-types' Vectorize global.
+ *  The index holds the same 1024-dim bge-m3 vectors as D1's base64 rows. */
+type VectorizeIndex = {
+  insert: (vectors: { id: string; values: number[]; metadata?: Record<string, string | number | boolean> }[]) => Promise<unknown>
+  query: (vector: number[], options?: { topK?: number; filter?: Record<string, string | number | boolean>; returnMetadata?: boolean; returnValues?: boolean }) => Promise<{ matches?: { id: string; score: number }[] }>
+  deleteByIds: (ids: string[]) => Promise<unknown>
+}
+
 export type Bindings = {
   DB: D1Database
   JWT_SECRET: string
@@ -91,6 +100,10 @@ export type Bindings = {
   AI_AGENT_MAX_STEPS?: string
   /** v4.9.0: the embedding model the RAG pipeline uses */
   DEFAULT_EMBED_MODEL?: string
+  /** v4.9.2: the RAG vector index (bge-m3, 1024 dims) + its mode var */
+  VECTORIZE?: VectorizeIndex
+  /** 'off' (D1 only) | 'shadow' (both, D1 answers + a comparison) | 'on' (Vectorize) */
+  RAG_VECTORIZE?: string
   /** v4.8.7: false = raw composed answers again (no conversational tail) */
   AI_AGENT_SPEAK?: string
   AI_TOOL_KEYS_ENABLED?: string

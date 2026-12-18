@@ -93,7 +93,13 @@ chars, 200 overlap, paragraph-aware) → embed every chunk with bge-m3 → store
 `POST /:id/ask` embeds the question with `EMBED_QUERY_PREFIX`, searches with
 **hybrid ranking** (cosine + 0.18 × keyword bonus), refuses honestly below 0.25, and
 answers only from the passages it quotes.
-Kill switches: `AI_DOCS_ENABLED`, `AI_TOOL_DOCS_ENABLED`, `DEFAULT_EMBED_MODEL`.
+Kill switches: `AI_DOCS_ENABLED`, `AI_TOOL_DOCS_ENABLED`, `DEFAULT_EMBED_MODEL`,
+`RAG_VECTORIZE` (`off` = D1 cosine only, `shadow` = both with D1 answering, `on` = Vectorize only).
+**v4.9.2 bring-up, do not re-learn these:** the `uas-docs` Vectorize index needs
+metadata INDEXES for `user_id` and `doc_id` or filters silently return nothing
+(`wrangler vectorize create-metadata-index uas-docs --property-name=user_id --type=string`),
+and the index is eventually consistent — fresh vectors can take ~1 minute to answer,
+which is why shadow mode answers from D1 and the suite's shadow assert polls.
 
 ## 3. HTML file status (read before touching the console)
 

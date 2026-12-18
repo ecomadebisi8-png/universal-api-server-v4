@@ -115,6 +115,12 @@ AI_TOOL_IDENTITY_ENABLED = "true"
 AI_DOCS_ENABLED = "true"
 AI_TOOL_DOCS_ENABLED = "true"
 DEFAULT_EMBED_MODEL = "@cf/baai/bge-m3"
+# v4.9.2: RAG retrieval on Vectorize — the SAME 1024-dim bge-m3 space as
+# the D1 vectors, so retrieval is a drop-in. Modes (read at request time):
+#   off    = the v4.9.0 D1 cosine scan (the default when unset)
+#   shadow = run BOTH engines, answer from D1, report the comparison
+#   on     = Vectorize only
+RAG_VECTORIZE = "shadow"
 # v4.8.6: account biodata (name/age/bio/…) — saved in settings, read by the agent
 ACCOUNT_BIODATA_ENABLED = "true"
 # v4.8.6: let the AI see the caller's biodata in chats ("what is my name?")
@@ -159,3 +165,7 @@ new_sqlite_classes = ["ChatRoom"]
 # Daily at 04:00: prune old api_logs (30d) and stale rate-limit rows.
 [triggers]
 crons = ["* * * * *", "0 4 * * *"]
+
+[[vectorize]]
+binding = "VECTORIZE"
+index_name = "uas-docs"
