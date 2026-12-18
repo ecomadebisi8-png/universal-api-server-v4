@@ -1,6 +1,6 @@
 # HANDOFF — Universal API Server v4 (UAS v4)
 
-**Written:** 2026-12-18 · **Live:** v4.9.0 · **Tag:** `v4.9.0` · **Commit:** `e3131a1`
+**Written:** 2026-12-18 (updated same day for the 4.9.1 fix) · **Live:** v4.9.1 · **Tag:** `v4.9.1`
 **Project root:** `C:\Users\Temiloluwa\universal-api-server-v4`
 **Live worker:** https://universal-api-server-v4.ecomadebisi8-94e.workers.dev
 **Repo:** `github.com/ecomadebisi8-png/universal-api-server-v4` (public — needed for Pages)
@@ -99,15 +99,16 @@ Kill switches: `AI_DOCS_ENABLED`, `AI_TOOL_DOCS_ENABLED`, `DEFAULT_EMBED_MODEL`.
 
 | File | State | Works | Needs |
 |---|---|---|---|
-| `test-ui/ai.html` | synced to v4.9.0 | agent playground, model dropdown, tools loader, **Documents card** (paste/upload/list/delete/ask), admin quick-buttons | nothing known |
+| `test-ui/ai.html` | synced to v4.9.1 | agent playground, model dropdown, tools loader, **Documents card** (paste/upload/list/delete/ask, chunk viewer, grounded badge, selected-doc indicator, ask-via-agent bridge, loads on boot), admin quick-buttons | nothing known |
 | `test-ui/assets/app.js` | synced | `api()` sends both credentials + refreshes an expired JWT once; `rawBody` opt for uploads | nothing known |
 | `test-ui/auth.html` | synced | login/register, biodata card, `me()` explains a 401 instead of dumping JSON | nothing known |
-| `test-ui/index.html`, `status.html`, `sandbox.html`, `database.html`, `webhooks.html`, `rooms.html`, `admin.html`, `profile.html`, `apps.html`, `api-keys.html` | unchanged this round | existing features | — |
+| `test-ui/admin.html` | updated v4.9.1 | user rows carry the computed **admin level** (owner/admin/readonly) from the 4.9.1 merge | nothing known |
+| `test-ui/index.html`, `status.html`, `sandbox.html`, `database.html`, `webhooks.html`, `rooms.html`, `profile.html`, `apps.html`, `api-keys.html` | unchanged this round | existing features | — |
 
-**Pages sync is manual and easy to forget.** The console is served from
-`C:\Users\Temiloluwa\universal-api-server-v3.1` (repo `universal-api-server-v3.1`,
-GitHub Pages). After changing any `test-ui/*` file: `cp` it into the v3.1 repo,
-commit, push, then tell Temiloluwa to **hard-refresh (Ctrl+Shift+R)** — a cached
+**Pages sync is manual and easy to forget.** The console is served from THIS repo's
+GitHub Pages (repo `universal-api-server-v4`; the old v3.1 folder no longer exists on
+this machine — verified 2026-12-18). After changing any `test-ui/*` file: commit,
+push, then tell Temiloluwa to **hard-refresh (Ctrl+Shift+R)** — a cached
 `app.js` is the #1 cause of "it still shows the old behaviour".
 Pages lag: 15–30 s after push (append `?cb=<epoch>` to bypass).
 
@@ -116,14 +117,17 @@ Pages lag: 15–30 s after push (append `?cb=<epoch>` to bypass).
 | Suite | What | Result |
 |---|---|---|
 | `tests/test-rag.mjs` (+ `run-rag.sh`) | v4.9.0 RAG, new | **27 passed / 0 failed** |
-| `tests/test-new.mjs` (+ `run-new.sh`) | the v4.8.x surfaces (agent, admin, auth) | **27 passed / 0 failed** |
+| `tests/test-new.mjs` (+ `run-new.sh`) | the v4.8.x surfaces (agent, admin, auth) | **30 passed / 0 failed** (2 new asserts for the 4.9.1 admin-list fix; one run flaked on the Groq spoken tail and passed clean on re-run) |
 | `tests/test-v4.mjs` | the full suite (run on tag days only) | 259 asserts; last run 259/3 — three OLD failures, see below |
 
-**The three full-suite failures (pre-existing, not caused by RAG):**
-1. `owner account found in the user list — got undefined`
-2. `a full admin cannot delete an owner → 409 target_is_owner — got 404`
-3. the room WebSocket `1006` flake — a *client-side* Node artifact under suite load;
-   the identical member-socket path passes in isolated probes.
+**The full-suite failures:** the two admin-list failures (#1 `owner account found in
+the user list — got undefined` and #2 `a full admin cannot delete an owner → 409
+target_is_owner — got 404`) were ONE root cause — the newest-500 window hid both
+owners behind the junk tail, so the delete guard got an undefined id — and are
+FIXED by 4.9.1's Method B merge, proven green in the focused suite (a full-suite
+re-run is still due on the next tag day). The room WebSocket `1006` flake remains:
+a *client-side* Node artifact under suite load; the identical member-socket path
+passes in isolated probes.
 
 ## 5. How to run tests (Temiloluwa's standing rule)
 
@@ -146,21 +150,25 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST \
 
 ## 6. Known bugs / rough edges
 
-1. **Admin list returns no rows** — `admin.get('/users')` returns nothing for the
-   owner lookup (failures 1–2 above). `src/routes/admin.ts` reads
-   `SELECT id, email, role, status, created_at … FROM users ORDER BY created_at DESC LIMIT ?`.
-   Untested hypothesis: the users table has ~670 rows of test junk, and the 500-row
-   cap plus a limiter interplay pushes recent users past the window.
+1. **FIXED in 4.9.1** — `admin.get('/users')` merges the owners (ADMIN_EMAILS) and
+   every grant (the `admins` table) into every windowed response; the window query
+   was hiding both owners behind ~700 junk rows. The 500-row cap itself is fine now
+   that admins are guaranteed present; pagination beyond 500 is still not offered
+   (the console is a single-user tool).
 2. **Chunker is dumb about tables/lists** — a markdown table or CSV splits mid-row.
    `chunkText` is paragraph-aware only.
 3. **Vectors in D1 don't scale** — fine at hundreds of chunks; past that, move
    `searchChunks()` to a Cloudflare **Vectorize** binding (only that function changes).
 4. **No re-indexing** — editing a document means delete + re-upload.
 5. **PDF is unpdf only** — no OCR, scanned PDFs yield nothing.
-6. **`/_speakprobe`** — a temporary diagnostic from the v4.8.7 debugging; verify it is
-   gone from `src/index.ts` before the next tag.
-7. **DB hygiene** — the users table holds ~670 rows of test junk. Prune `@example.com`
-   rows at the next cleanup.
+6. **Diagnostic probes — cleaned in 4.9.1.** `/_speakprobe` verified gone; the two
+   remaining unauthenticated probes (`/_wireprobe` replayed prompts through the
+   worker's own Groq key, `/_adminprobe` disclosed admin levels) were removed.
+7. **DB hygiene — measured 2026-12-18, NOT yet pruned** (needs Temiloluwa's GO):
+   712 users (~706 junk), 798 api_keys, 185 items, and ~65 STALE admin grants in the
+   `admins` table from old suite runs — those grants give real admin powers to junk
+   `@example.com` accounts until revoked. `wrangler d1 execute --remote` hangs on this
+   machine, so pruning goes through the admin API (list → delete) or the D1 console.
 
 ## 7. Rules for updating this codebase
 

@@ -5,6 +5,102 @@ to its own GitHub repository named by version (`universal-api-server-v3`, `…-v
 
 ---
 
+## [4.9.1] — 2026-12-18 · the admins can never fall off the user list again · 30/30 focused
+
+**The fix (Method B).** `GET /api/v1/admin/users` now merges the owner accounts
+(`ADMIN_EMAILS` — the source of truth) and every owner-minted grant (the
+`admins` table — the supplementary list) into EVERY windowed response. The
+window query is newest-first with a 500-row cap, and the users table had grown
+to 712 rows (mostly test junk registered after the fork), so both owners sat
+past the edge of every window: they vanished from the console, and the
+owner-delete guard then answered `404` on an undefined id instead of the `409
+target_is_owner` it promises. Those were two of the three pre-existing
+full-suite failures; the live repro showed `owner1 in list: false` before the
+fix and `true` after, with the granted-admin DELETE now returning
+`409 target_is_owner`.
+- Every row in the response carries a computed `admin_level`
+  (`owner` | `admin` | `readonly` | `null`) so the console can badge who is who
+- The grants-table lookup is fail-safe: a blip there degrades to the plain
+  windowed list, never a 500
+- **Also removed: the two leftover v4.8.7 debug probes** in `src/index.ts`.
+  `POST /_wireprobe` was UNAUTHENTICATED and replayed caller prompts through
+  the worker's own `EXTERNAL_AI_API_KEY` (a free-riding endpoint on the Groq
+  key); `POST /_adminprobe` was UNAUTHENTICATED and disclosed admin levels.
+  `/_speakprobe` was already gone (verified before this release).
+- **Version honesty:** `VERSION` and `package.json` never caught up with the
+  tags — health reported `4.8.7` while 4.9.0 was live. This release deploys as
+  **4.9.1** and reports 4.9.1.
+- Focused suite `tests/test-new.mjs`: **30 passed / 0 failed** (2 new asserts:
+  the owner present at `?limit=1` with `admin_level: owner`; a granted full
+  admin deleting the owner → `409 target_is_owner`). One run flaked on the
+  Groq spoken tail (a no-digits stats sentence) and passed clean on re-run —
+  model nondeterminism, no pipeline file touched.
+- `tests/run-new.sh` + `tests/run-rag.sh` hardened: the deploy retries (the
+  known wrangler flake silently produced a suite run against the WRONG,
+  shield-ON build — 16 false failures), readiness probes use a per-run email
+  (the fixed `runnew@example.com` had gone stale and could never answer 201
+  again), and the runner now ABORTS instead of testing the wrong build.
+- **Console (test-ui):** the Documents card loads on boot (key-only sessions too),
+  shows which document is selected, previews a document's chunks
+  (`GET /ai/docs/:id`), renders grounded answers with numbered citation rows
+  (title · chunk · score · snippet) plus an honest `grounded` badge, explains a
+  413 or a no-text-layer PDF instead of a raw failure, and bridges to the agent's
+  cross-library `search_docs`. `admin.html` user rows carry the computed **admin
+  level** from the 4.9.1 merge, and the chat model dropdown no longer offers the
+  embedding-only bge-m3.
+
+## [4.9.0] — 2026-12-18 · RAG over the caller's own documents · 27/27
+
+Upload (pdf/txt/md/csv/code) or paste a document at `POST /api/v1/ai/docs` →
+extract (unpdf for pdf, TextDecoder otherwise) → `normalizeText` (blank lines
+are load-bearing — chunkText splits on them) → `chunkText` (~1500 chars, 200
+overlap, paragraph-aware) → embed every chunk with bge-m3 → store in
+`ai_docs` / `ai_doc_chunks` / `ai_doc_vectors` (base64 Float32).
+`POST /:id/ask` embeds the question with `EMBED_QUERY_PREFIX`, searches with
+**hybrid ranking** (dense cosine + a 0.18 lexical bonus — cosine alone ranked
+the kit-rule passage above the one that literally says "plays its home matches
+at Stamford Bridge", because bge associates home↔away), refuses honestly below
+0.25, and answers ONLY from the passages it quotes. A too-short document
+removes its own row instead of leaving a failed stub. New agent tool
+`search_docs`, a Documents card on ai.html, and `tests/test-rag.mjs` +
+`run-rag.sh` (27/27). Kill switches: `AI_DOCS_ENABLED`,
+`AI_TOOL_DOCS_ENABLED`, `DEFAULT_EMBED_MODEL`.
+
+## [4.8.7] — 2026-12-18 · auth that works with a key alone + a guardrail that never hides the key
+
+- **`jwtAuth` binds EITHER credential** — JWT first, API key as fallback.
+  `bindKeyIdentity()` synthesizes `c.set('user', {sub, email, role,
+  via_key:true})` from the key's user row, so every identity route
+  (`/auth/me`, `/profile/me`, keys, apps, webhooks) works with a key alone and
+  no longer answers "Missing or invalid Authorization header".
+  `assertTokenFresh` skips the pv check for `via_key` identities — the key
+  itself is the freshness proof. The console sends both headers and refreshes
+  an expired JWT once and retries (a cached `app.js` after a Pages sync was
+  the #1 "still broken" cause — always hard-refresh).
+- **The truth guardrail now runs LAST**, after the composer: it only ADDS what
+  the final answer is missing (the created-key line + "Save it now", the real
+  status of failed steps) and never pre-empts the composed answer. Previously
+  a truncated generation from the model loop skipped the guardrail entirely
+  and the created key was lost.
+- **The admin agent group** (12 `admin_*` tools): stats, list/find users,
+  audit tail, suspend/reactivate/ban/unban, force-logout, revoke-key,
+  grant/revoke admin, set maintenance, delete user. Invisible to non-admins —
+  `enabledTools()` builds the catalog per caller and `executeAdminTool`
+  re-checks owner-only/readonly. Writes the real `admins` schema.
+- The conversational tail (`AI_AGENT_SPEAK`): the agent TALKS from real tool
+  results and suggests a next step; failures always state the real status.
+  The router wires its tool results onto the wire so the tail has data.
+
+## [4.8.6] — 2026-12-17 · account biodata
+
+Optional name/age/bio/location/occupation/phone/website/birthday/pronouns
+captured at signup, saved via `PATCH /api/v1/profile/me` (merge semantics),
+and read by the AI (`who_am_i` + a profile system prompt so plain chats answer
+"what is my name"). Kill switches: `ACCOUNT_BIODATA_ENABLED`,
+`AI_PROFILE_CONTEXT_ENABLED`. Settings card on auth.html.
+
+---
+
 ## [4.2.0] — 2026-12-06
 
 "Admin ops" — user management with teeth, an audit trail, data export and a

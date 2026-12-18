@@ -119,10 +119,10 @@
         <div class="chat-thread" id="agent-thread"><div class="console-empty">// tool steps and answers appear here</div></div>
       </div>
 
-      <!-- v4.9.0: RAG over your own documents -->
+      <!-- v4.9.0: RAG over your own documents (v4.9.1: chunks viewer, grounded badge, agent bridge) -->
       <div class="card">
         <div class="card-title">📄 Your documents <span class="small muted" id="docs-count"></span></div>
-        <div class="card-desc">Upload a PDF / text / markdown file (or paste text), then ask questions about it — the answer quotes the passages it used, with the document named. Only you can see your documents.</div>
+        <div class="card-desc">Upload a PDF / text / markdown file (or paste text), then ask questions about it — the answer quotes the passages it used, with the document named. Only you can see your documents. The agent can search the whole library for you.</div>
         <div class="row">
           <div class="field" style="flex:1"><label for="doc-title">Title</label><input class="input" id="doc-title" placeholder="my contract"></div>
         </div>
@@ -133,17 +133,21 @@
           <span class="hint">or</span>
         </div>
         <div class="row">
-          <input class="input" id="doc-file" type="file" style="flex:1">
+          <input class="input" id="doc-file" type="file" accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.log,.ts,.js,.py,text/*" style="flex:1">
           <button class="btn ghost" style="flex:none" onclick="uploadDoc()">Upload + index</button>
         </div>
+        <div class="hint" style="margin-top:6px">PDF, txt, md, csv, json and code files work — max 8MB. A scanned PDF has no text layer, so it indexes as nothing (the server tells you).</div>
         <div class="divider"></div>
         <div class="record-grid" id="docs-grid"><div class="console-empty">// your documents appear here</div></div>
         <div class="divider"></div>
         <div class="row">
-          <div class="field" style="flex:1"><label for="doc-ask-input">Ask one of your documents</label><input class="input" id="doc-ask-input" placeholder="what does it say about termination?"></div>
+          <div class="field" style="flex:1"><label for="doc-ask-input">Ask one of your documents <span id="docs-grounded" class="grounded-badge" style="display:none"></span></label><input class="input" id="doc-ask-input" placeholder="what does it say about termination?"></div>
           <button class="btn primary" style="flex:none" onclick="askDoc()">Ask</button>
+          <button class="btn ghost" style="flex:none" onclick="docsAskAgent()" title="Search EVERY document you own, through the agent">Ask via agent</button>
         </div>
+        <div class="hint" id="docs-selected" style="margin-top:8px">no document selected</div>
         <div class="chat-thread" id="docs-answer" style="margin-top:8px"><div class="console-empty">// the grounded answer and its sources appear here</div></div>
+        <div class="chat-thread" id="docs-chunks" style="display:none;margin-top:8px"></div>
       </div>
 
       <div class="card">
@@ -188,6 +192,7 @@
   .msg{padding:9px 12px;border:1px solid var(--border);border-radius:10px;font-size:14px;max-width:85%;white-space:pre-wrap}
   .msg-user{align-self:flex-end;background:var(--accent);color:var(--background,#0b0d12);border-color:transparent}
   .msg-ai{align-self:flex-start;background:var(--card)}
+  .grounded-badge{display:inline-block;margin-left:8px;padding:2px 10px;border-radius:99px;font-size:11.5px;font-weight:700;border:1px solid var(--border);vertical-align:middle}
 </style>
 <script src="assets/app.js"></script>
 <script>
@@ -211,7 +216,6 @@
       ['qwen/qwen3.8-27b', 'Qwen 3.8 27B · Groq · versatile + code'],
       ['allam-2-7b', 'Allam 2 7B · Groq · Arabic-first'],
       ['@cf/mistral/mistral-7b-instruct-v0.2-lora', 'UAS Default LoRA · local, always on'],
-      ['bge-m3', 'BGE-M3 · embeddings'],
     ]
 
   async function loadModelCatalog() {
@@ -679,21 +683,47 @@ async function sendChat() {
     return row
   }
 
-  /* -- v4.9.0: documents (RAG) -- */
+  /* -- v4.9.0/v4.9.1: documents (RAG) -- */
+  let selectedDocId = null
+  let docsList = []
+
   async function loadDocs() {
     const r = await api('GET', '/api/v1/ai/docs')
     consoleLog('console', 'GET', '/api/v1/ai/docs', r)
-    const docs = r.data?.docs ?? []
-    document.getElementById('docs-count').textContent = docs.length ? `${docs.length} document${docs.length === 1 ? '' : 's'}` : ''
-    renderCards('docs-grid', docs, [
+    docsList = r.data?.docs ?? []
+    document.getElementById('docs-count').textContent = docsList.length ? `${docsList.length} document${docsList.length === 1 ? '' : 's'}` : ''
+    // the action buttons inject esc()'d server-generated ids only — the same
+    // pattern the memory/docs cards already ship; everything else is textContent
+    renderCards('docs-grid', docsList, [
       { label: 'title', get: (d) => d.title, color: () => 'var(--cyan)' },
       { label: 'kind', get: (d) => d.kind },
       { label: 'status', get: (d) => d.status, color: (d) => d.status === 'ready' ? 'var(--green)' : 'var(--red)' },
       { label: 'chunks', get: (d) => String(d.chunk_count ?? 0) },
       { label: 'size', get: (d) => d.bytes ? `${(d.bytes / 1024).toFixed(0)} KB` : '—' },
       { label: 'indexed', get: (d) => String(d.created_at ?? '').slice(0, 19) },
-      { label: 'actions', get: (d) => d.status === 'ready' ? `<button class="btn small ghost" onclick="useDoc('${d.id}')">use</button> <button class="btn small danger" onclick="deleteDoc('${d.id}')">delete</button>` : `<button class="btn small danger" onclick="deleteDoc('${d.id}')">delete</button>` },
+      { label: 'actions', get: (d) => d.status === 'ready'
+          ? `<button class="btn small ghost" onclick="useDoc('${esc(d.id)}')">use</button> <button class="btn small ghost" onclick="viewDoc('${esc(d.id)}')">chunks</button> <button class="btn small danger" onclick="deleteDoc('${esc(d.id)}')">delete</button>`
+          : `<button class="btn small danger" onclick="deleteDoc('${esc(d.id)}')">delete</button>` },
     ])
+    if (selectedDocId) markSelectedDoc(selectedDocId)
+    else showSelectedDoc(null)
+  }
+
+  function showSelectedDoc(doc) {
+    const el = document.getElementById('docs-selected')
+    if (!el) return
+    if (!doc) { el.textContent = 'no document selected — load your documents and hit “use” on one'; el.style.color = 'var(--muted)'; return }
+    el.textContent = `asking: ${doc.title} · ${doc.chunk_count ?? 0} chunks · ${String(doc.id).slice(0, 8)}…`
+    el.style.color = 'var(--cyan)'
+  }
+
+  function markSelectedDoc(id) {
+    const doc = docsList.find((d) => d.id === id)
+    document.getElementById('docs-grid')?.querySelectorAll('.record').forEach((card) => { card.style.borderColor = '' })
+    const idx = docsList.findIndex((d) => d.id === id)
+    const cards = document.getElementById('docs-grid')?.querySelectorAll('.record') ?? []
+    if (cards[idx]) cards[idx].style.borderColor = 'var(--cyan)'
+    showSelectedDoc(doc ?? null)
   }
 
   async function saveDoc() {
@@ -701,49 +731,151 @@ async function sendChat() {
     if (!text) return toast('err', 'Nothing to save', 'Paste some text first')
     const r = await api('POST', '/api/v1/ai/docs', { title: document.getElementById('doc-title').value.trim() || 'pasted note', text })
     consoleLog('console', 'POST', '/api/v1/ai/docs', r)
-    if (r.status === 200) { toast('ok', 'Indexed', `${r.data?.doc?.chunk_count ?? 0} chunks — ready to ask`); document.getElementById('doc-text').value = ''; loadDocs() }
+    if (r.status === 200) { toast('ok', 'Indexed', `${r.data?.doc?.chunk_count ?? 0} chunks — ready to ask`); document.getElementById('doc-text').value = ''; document.getElementById('doc-title').value = ''; loadDocs() }
+    else if (r.status === 400) toast('err', 'Nothing usable', r.data?.error || r.data?.message || 'too short after chunking')
     else toast('err', 'Indexing failed', r.data?.message ?? r.data?.error ?? '')
   }
 
   async function uploadDoc() {
     const file = document.getElementById('doc-file').files?.[0]
     if (!file) return toast('err', 'No file', 'Choose a file first')
+    if (file.size > 8 * 1024 * 1024) return toast('err', 'Too large', 'The limit is 8MB — split the file, or paste the text')
     const title = document.getElementById('doc-title').value.trim() || file.name
     const r = await api('POST', '/api/v1/ai/docs', await file.arrayBuffer(), {
       headers: { 'X-Doc-Title': title, 'X-Doc-Name': file.name },
       rawBody: true,
     })
     consoleLog('console', 'POST', '/api/v1/ai/docs (upload)', r)
-    if (r.status === 200) { toast('ok', 'Uploaded + indexed', `${r.data?.doc?.chunk_count ?? 0} chunks — ready to ask`); loadDocs() }
+    if (r.status === 200) { toast('ok', 'Uploaded + indexed', `${r.data?.doc?.chunk_count ?? 0} chunks — ready to ask`); document.getElementById('doc-title').value = ''; loadDocs() }
+    else if (r.status === 413) toast('err', 'Too large', r.data?.error || 'The limit is 8MB')
+    else if (r.status === 400) toast('err', 'Nothing usable', r.data?.error || r.data?.message || 'No text could be extracted — scanned PDFs have no text layer')
     else toast('err', 'Upload failed', r.data?.message ?? r.data?.error ?? '')
   }
 
   function useDoc(id) {
+    selectedDocId = id
     document.getElementById('doc-ask-input').dataset.docId = id
+    markSelectedDoc(id)
     toast('info', 'Document selected', 'Your questions now go to that document')
+  }
+
+  async function viewDoc(id) {
+    const r = await api('GET', `/api/v1/ai/docs/${id}`)
+    consoleLog('console', 'GET', `/api/v1/ai/docs/${id}`, r)
+    const box = document.getElementById('docs-chunks')
+    box.style.display = ''
+    box.replaceChildren()
+    if (r.status !== 200) { box.textContent = r.data?.error ?? 'could not load the chunks'; return }
+    const chunks = r.data?.chunks ?? []
+    const head = document.createElement('div')
+    head.className = 'small muted'
+    head.textContent = `${r.data?.doc?.title ?? 'document'} — ${chunks.length} chunks`
+    box.appendChild(head)
+    for (const c of chunks.slice(0, 12)) {
+      const row = document.createElement('div')
+      row.style.cssText = 'border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:13px'
+      const meta = document.createElement('div')
+      meta.className = 'small muted'
+      meta.textContent = `chunk ${c.position} · ${String(c.text ?? '').length} chars`
+      const body = document.createElement('div')
+      body.style.whiteSpace = 'pre-wrap'
+      body.textContent = String(c.text ?? '').slice(0, 400) + (String(c.text ?? '').length > 400 ? '…' : '')
+      row.appendChild(meta); row.appendChild(body)
+      box.appendChild(row)
+    }
+    if (chunks.length > 12) {
+      const more = document.createElement('div')
+      more.className = 'small muted'
+      more.textContent = `+ ${chunks.length - 12} more chunks`
+      box.appendChild(more)
+    }
   }
 
   async function deleteDoc(id) {
     const r = await api('DELETE', `/api/v1/ai/docs/${id}`)
     consoleLog('console', 'DELETE', `/api/v1/ai/docs/${id}`, r)
-    if (r.status === 200) { toast('ok', 'Deleted', 'The document and its chunks are gone'); loadDocs() }
-    else toast('err', 'Delete failed', r.data?.error ?? '')
+    if (r.status === 200) {
+      if (selectedDocId === id) {
+        selectedDocId = null
+        document.getElementById('doc-ask-input').dataset.docId = ''
+        showSelectedDoc(null)
+        document.getElementById('docs-chunks').style.display = 'none'
+        document.getElementById('docs-answer').replaceChildren()
+      }
+      toast('ok', 'Deleted', 'The document and its chunks are gone'); loadDocs()
+    } else toast('err', 'Delete failed', r.data?.error ?? '')
   }
 
   async function askDoc() {
     const input = document.getElementById('doc-ask-input')
     const question = input.value.trim()
     if (!question) return toast('err', 'Empty', 'Ask something first')
-    const docId = input.dataset.docId
+    const docId = selectedDocId || input.dataset.docId
     if (!docId) return toast('err', 'No document selected', 'Load your documents and hit “use” on one')
     const out = document.getElementById('docs-answer')
-    out.textContent = 'asking…'
+    const badge = document.getElementById('docs-grounded')
+    out.replaceChildren()
+    const asking = document.createElement('div')
+    asking.className = 'console-empty'
+    asking.textContent = '// asking…'
+    out.appendChild(asking)
     const r = await api('POST', `/api/v1/ai/docs/${docId}/ask`, { question })
     consoleLog('console', 'POST', `/api/v1/ai/docs/${docId}/ask`, r)
-    if (r.status !== 200) { out.textContent = r.data?.error ?? r.data?.message ?? 'the ask failed'; return }
-    const sources = (r.data?.sources ?? []).map((s) => `— ${s.title} · chunk ${s.position} · score ${s.score}`).join('\n')
-    out.textContent = `${r.data.answer}\n\nSources:\n${sources || '(none)'}`
+    out.replaceChildren()
+    if (r.status !== 200) { out.textContent = r.data?.error ?? r.data?.message ?? 'the ask failed'; if (badge) badge.style.display = 'none'; return }
+    const grounded = r.data?.grounded === true
+    if (badge) {
+      badge.style.display = ''
+      badge.textContent = grounded ? 'grounded in your document' : 'not found in the document'
+      badge.style.background = grounded ? 'rgba(34,197,94,.14)' : 'rgba(250,204,21,.14)'
+      badge.style.color = grounded ? 'var(--green)' : '#facc15'
+      badge.style.borderColor = grounded ? 'rgba(34,197,94,.35)' : 'rgba(250,204,21,.35)'
+    }
+    const head = document.createElement('div')
+    head.className = 'small muted'
+    head.textContent = `you: ${question}` + (r.data?.model ? `  ·  model ${r.data.model}` : '') + (r.data?.usage?.total_tokens ? `  ·  ${r.data.usage.total_tokens} tokens` : '')
+    const answer = document.createElement('div')
+    answer.style.cssText = 'padding:8px 0;white-space:pre-wrap;font-size:14px'
+    answer.textContent = String(r.data.answer ?? '(no answer)')
+    out.appendChild(head); out.appendChild(answer)
+    const sources = r.data?.sources ?? []
+    if (sources.length) {
+      const sLabel = document.createElement('div')
+      sLabel.className = 'small muted'
+      sLabel.textContent = 'sources it quoted:'
+      out.appendChild(sLabel)
+      sources.forEach((s, i) => {
+        const row = document.createElement('div')
+        row.style.cssText = 'border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:12.5px'
+        const meta = document.createElement('div')
+        meta.className = 'small muted'
+        meta.textContent = `[${i + 1}] ${s.title} · chunk ${s.position} · score ${Number(s.score).toFixed(3)}`
+        const snip = document.createElement('div')
+        snip.style.whiteSpace = 'pre-wrap'
+        snip.textContent = String(s.snippet ?? '')
+        row.appendChild(meta); row.appendChild(snip)
+        out.appendChild(row)
+      })
+    }
+    if (!grounded) {
+      const note = document.createElement('div')
+      note.className = 'small'
+      note.style.color = '#facc15'
+      note.textContent = 'the document does not cover this — the server refused to invent an answer'
+      out.appendChild(note)
+    }
     input.value = ''
+    refreshQuota()
+  }
+
+  /** Bridge: hand the question to the agent, which searches the WHOLE library. */
+  function docsAskAgent() {
+    const q = document.getElementById('doc-ask-input').value.trim()
+    const box = document.getElementById('agent-msg')
+    if (!q) { toast('info', 'Type a question first', 'The agent will search every document you own'); box.focus(); return }
+    box.value = `search my documents for ${q}`
+    box.focus()
+    toast('info', 'Ready for the agent', 'Hit Ask in the Agent card — it searches every document you own')
   }
 
   async function askAgent(preset) {
@@ -810,12 +942,15 @@ async function sendChat() {
       loadConversations().then(restoreLastConversation) // resume where you left off
       loadMemory()
       refreshQuota()
+      loadDocs()
       // v4.3: data keeps itself fresh (skipped while the tab is hidden)
       AutoRefresh.register('ai-quota', refreshQuota, 30000)
       AutoRefresh.register('ai-conversations', loadConversations, 30000)
       AutoRefresh.register('ai-memory', loadMemory, 60000)
+      AutoRefresh.register('ai-docs', loadDocs, 30000)
     } else {
       setTimeout(refreshQuota, 80)
+      if (Store.apiKey) setTimeout(loadDocs, 80)
     }
     // leaving the page must not leave timers running
     window.addEventListener('pagehide', () => AutoRefresh.stopAll())

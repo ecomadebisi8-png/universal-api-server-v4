@@ -75,37 +75,6 @@ app.use('*', requestLogMiddleware)
 // forgot are rare by definition, so a D1-first counter is cheap and truly
 // global across isolates. Login relies on the lockout instead. Override per
 // environment with REGISTER_LIMIT_HOURLY / FORGOT_LIMIT_HOURLY vars.
-app.post('/_wireprobe', async (c) => {
-  // TEMP diagnostic (v4.8.7): replay an exact agent wire and return the raw reply
-  const body = await c.req.json().catch(() => null)
-  const messages = body?.messages ?? []
-  try {
-    const res = await fetch(`${String(c.env.EXTERNAL_AI_BASE_URL).replace(/\/+$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${c.env.EXTERNAL_AI_API_KEY}` },
-      body: JSON.stringify({ model: c.env.EXTERNAL_AI_MODEL, messages, max_tokens: 1536, temperature: 0.3, stream: false }),
-      signal: AbortSignal.timeout(60000),
-    })
-    const result: any = await res.json()
-    const text = result?.choices?.[0]?.message?.content ?? JSON.stringify(result).slice(0, 300)
-    return c.json({ raw: text, finish: result?.choices?.[0]?.finish_reason })
-  } catch (e) {
-    return c.json({ error: e instanceof Error ? e.message : String(e) })
-  }
-})
-app.post('/_adminprobe', async (c) => {
-  // TEMP diagnostic (v4.8.7): what level does an X-API-Key caller resolve to?
-  const { adminLevelOf } = await import('./lib/ai-tools')
-  const presented = c.req.header('X-API-Key') ?? ''
-  const hashed = await (async () => {
-    const { hashApiKey } = await import('./lib/random')
-    return presented ? await hashApiKey(presented) : ''
-  })()
-  const row = hashed ? await c.env.DB.prepare(`SELECT id, user_id, key_class FROM api_keys WHERE key = ? LIMIT 1`).bind(hashed).first<any>() : null
-  const userRow = row?.user_id ? await c.env.DB.prepare(`SELECT email FROM users WHERE id = ? LIMIT 1`).bind(row.user_id).first<any>() : null
-  const level = row?.user_id ? await adminLevelOf(c.env.DB, c.env as any, String(row.user_id), userRow?.email) : 'no key'
-  return c.json({ key_found: !!row, key_user_id: row?.user_id ?? null, user_email: userRow?.email ?? null, admin_emails_env: c.env.ADMIN_EMAILS ?? null, level })
-})
 app.use('/api/v1/auth/register', routeLimit('register', 20))
 app.use('/api/v1/auth/forgot', routeLimit('forgot', 10))
 /* v4.7: Turnstile bot shield on the credential endpoints. Inert unless

@@ -15,11 +15,13 @@ is worth more than anything that widens it (more endpoints). Guard that focus.
 
 ## Tier 1 — finish what's started (highest value, lowest risk)
 
-### 1.1 Fix the admin user list (small, blocking, embarrassing)
-`admin.get('/users')` returns nothing for the owner lookup, which fails two
-full-suite asserts. Prune the ~670 rows of `@example.com` test junk first, then
-re-read `src/routes/admin.ts` and confirm the query + the 500-row cap. Expect this
-to be a 30-minute job, and re-run the full suite after.
+### 1.1 Fix the admin user list — ✅ DONE in 4.9.1 (2026-12-18)
+Method B shipped: `GET /api/v1/admin/users` merges the owners (ADMIN_EMAILS, the
+source of truth) and every owner-minted grant (the `admins` table, the
+supplementary list) into every windowed response, and each row carries a computed
+`admin_level`. Both full-suite failures are proven fixed in the focused suite
+(30/30); the full-suite re-run is due on the next tag day. The junk prune is
+still OPEN and now measured: 712 users / 798 keys / 185 items / ~65 stale grants.
 
 ### 1.2 Vectorize (the RAG scaling step)
 `searchChunks()` in `src/lib/ai-docs.ts` loads every one of the caller's vectors and

@@ -60,6 +60,53 @@ async function resolveLevel(c: any, payload: any): Promise<'owner' | 'admin' | '
   return null
 }
 
+/**
+ * v4.9.1: guarantee the admins are ALWAYS in the user list.
+ *
+ * The window query is newest-first, so a long tail of newer rows pushes the
+ * owner accounts (registered at the fork, before ~700 rows of test junk)
+ * past LIMIT 500 — they vanished from the console entirely, and the
+ * owner-delete guard then answered 404 on an undefined id instead of the
+ * 409 it promises. Owners come from ADMIN_EMAILS (the source of truth);
+ * the `admins` table is the supplementary list of owner-minted grants.
+ * Both are looked up by email, so no pagination window can ever hide an
+ * admin again. Every row also gains a computed `admin_level` so the
+ * console can badge who is who.
+ */
+async function withAdminsAlwaysPresent(c: any, rows: any[]): Promise<any[]> {
+  const owners = adminEmails(c)
+  let granted: { email: string; role: string }[] = []
+  try {
+    await ensureAuthTablesOnce(c.env.DB)
+    granted = (await listAdminRows(c.env.DB)).map((r: any) => ({
+      email: String(r.email ?? '').toLowerCase(),
+      role: String(r.role ?? ''),
+    }))
+  } catch {
+    // a grants-table blip must never break the plain user list
+  }
+  const levelOf = (email: string): 'owner' | 'admin' | 'readonly' | null => {
+    const e = String(email ?? '').toLowerCase()
+    if (owners.has(e)) return 'owner'
+    const g = granted.find((x) => x.email === e)
+    return g?.role === 'admin' || g?.role === 'readonly' ? g.role : null
+  }
+  const seen = new Set(rows.map((r: any) => r.id))
+  const emails = [...new Set([...owners, ...granted.map((g) => g.email)])]
+  for (const email of emails) {
+    const row = (await c.env.DB.prepare(
+      `SELECT id, email, role, status, created_at, updated_at FROM users WHERE lower(email) = lower(?) LIMIT 1`
+    ).bind(email).first()) as any
+    if (row && !seen.has(row.id)) {
+      seen.add(row.id)
+      rows.push(row)
+    }
+  }
+  return rows
+    .map((r: any) => ({ ...r, admin_level: levelOf(r.email) }))
+    .sort((a: any, b: any) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
+}
+
 /** Guard: valid, fresh access token AND some admin grant. */
 async function adminGuard(c: any, next: any) {
   const authHeader = c.req.header('Authorization')
@@ -178,7 +225,12 @@ admin.get('/users', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT id, email, role, status, created_at, updated_at FROM users ORDER BY created_at DESC LIMIT ?`
   ).bind(limit).all()
-  return c.json({ status: 'ok', users: results ?? [], count: (results ?? []).length })
+  // v4.9.1: the window is newest-first and capped at 500, so the owner
+  // accounts (older than the junk tail) could fall outside it entirely.
+  // Merge them (ADMIN_EMAILS + the admins table) so the console and the
+  // owner guards never depend on where the window happens to end.
+  const users = await withAdminsAlwaysPresent(c, [...(results ?? [])])
+  return c.json({ status: 'ok', users, count: users.length })
 })
 
 /* -- Recent request logs (carries IPs: full admins only, not readonly) -- */

@@ -84,7 +84,7 @@
 
   <div class="card">
     <div class="card-title">👥 Users & roles</div>
-    <div class="card-desc">GET /api/v1/admin/users · POST /api/v1/admin/users/:id/role — the legacy <span class="mono">users.role</span> column is display-only; admin access comes from the grants card above. A role change also kills that user's sessions instantly (refresh tokens + token version). Click an ID to copy it.</div>
+    <div class="card-desc">GET /api/v1/admin/users · POST /api/v1/admin/users/:id/role — the legacy <span class="mono">users.role</span> column is display-only; admin access comes from the grants card above. A role change also kills that user's sessions instantly (refresh tokens + token version). Click an ID to copy it. <strong>v4.9.1:</strong> owners and granted admins are ALWAYS in this list, whatever the 500-row window ends on — the <span class="mono">admin level</span> row is computed from ADMIN_EMAILS plus the grants table.</div>
     <div class="row">
       <button class="btn primary" onclick="adminUsers()">Load users</button>
     </div>
@@ -300,6 +300,7 @@
     renderCards('users-grid', Array.isArray(rows) ? rows : [], [
       { label: 'email', key: 'email' },
             { label: 'role', get: (u) => (u.role || 'user').toUpperCase(), color: (u) => u.role === 'admin' ? 'var(--cyan)' : 'var(--muted)' },
+      { label: 'admin level', get: (u) => u.admin_level ? u.admin_level.toUpperCase() : '—', color: (u) => u.admin_level === 'owner' ? '#facc15' : u.admin_level === 'admin' ? 'var(--cyan)' : 'var(--muted)' },
             { label: 'status', get: (u) => (u.status || 'active').toUpperCase(), color: (u) => u.status === 'banned' ? 'var(--red)' : u.status === 'suspended' ? 'var(--amber)' : 'var(--green)' },
             { label: 'created', get: (u) => fmtTs(u.created_at) },
             { label: 'user id', key: 'id', mono: true, copy: true },

@@ -108,6 +108,15 @@ async function main() {
     ok('admin stats run through the router', (r.data?.tool_steps ?? []).some((s) => s.tool === 'admin_stats' && s.ok), JSON.stringify(r.data?.tool_steps))
     ok('the stats answer talks with real numbers', /users/.test(String(r.data?.reply ?? '')) && /\d/.test(String(r.data?.reply ?? '')) && !/^Done:/.test(String(r.data?.reply ?? '')), String(r.data?.reply ?? '').slice(0, 100))
 
+    // v4.9.1: the owner must ALWAYS be in the admin user list, even a 1-row
+    // window (the newest-500 window used to hide both owners behind ~700 junk
+    // rows, which also 404'd the owner-delete guard on an undefined id)
+    r = await req('GET', '/api/v1/admin/users?limit=1', { token: ownerLogin.data?.access_token })
+    const tinyList = r.data?.users ?? []
+    ok('the owner is in the user list even at limit=1', tinyList.some((u) => u.email === ownerEmail), `rows ${tinyList.length}`)
+    const ownerUserIdFromList = tinyList.find((u) => u.email === ownerEmail)?.id
+    ok('the merged row carries admin_level owner', tinyList.some((u) => u.email === ownerEmail && u.admin_level === 'owner'), JSON.stringify(tinyList.find((u) => u.email === ownerEmail)))
+
     // grant admin to a fresh user, then confirm the catalog grew, then revoke
     const targetEmail = `grant${Date.now()}@example.com`
     await req('POST', '/api/v1/auth/register', { body: { email: targetEmail, password: 'V487-Test-123' } })
@@ -116,6 +125,10 @@ async function main() {
     const targetLogin = await req('POST', '/api/v1/auth/login', { body: { email: targetEmail, password: 'V487-Test-123' } })
     const targetTools = await req('GET', '/api/v1/ai/tools', { apiKey: targetLogin.data?.default_api_key })
     ok('the granted admin now sees admin tools', (targetTools.data?.tools ?? []).some((tt) => String(tt.name).startsWith('admin_')), `admin=${targetTools.data?.admin}`)
+    // v4.9.1: the guard is reachable again — the owner id comes from the
+    // merged list, and deleting an owner still answers 409, never 404
+    r = await req('DELETE', `/api/v1/admin/users/${ownerUserIdFromList}`, { token: targetLogin.data?.access_token, body: {} })
+    ok('a full admin cannot delete an owner -> 409 target_is_owner', r.status === 409 && r.data?.code === 'target_is_owner', `got ${r.status}`)
     r = await req('POST', '/api/v1/ai/agent', { apiKey: targetLogin.data?.default_api_key, body: { content: 'grant admin to victim@example.com' } })
     ok('but a full admin CANNOT mint admins (owner-only)', (r.data?.tool_steps ?? []).some((s) => s.tool === 'admin_grant_admin' && !s.ok), JSON.stringify(r.data?.tool_steps))
     r = await req('POST', '/api/v1/ai/agent', { apiKey: ownerKey, body: { content: `revoke admin from ${targetEmail}` } })
