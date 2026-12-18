@@ -1,0 +1,190 @@
+# HANDOFF — Universal API Server v4 (UAS v4)
+
+**Written:** 2026-12-18 · **Live:** v4.9.0 · **Tag:** `v4.9.0` · **Commit:** `e3131a1`
+**Project root:** `C:\Users\Temiloluwa\universal-api-server-v4`
+**Live worker:** https://universal-api-server-v4.ecomadebisi8-94e.workers.dev
+**Repo:** `github.com/ecomadebisi8-png/universal-api-server-v4` (public — needed for Pages)
+**DB:** D1 `universal-api-db-v4` (id `7091410f-8518-4d6a-95c3-ce8dff2cd869`, WEUR)
+
+Read this file top to bottom before touching anything. The rule from Temiloluwa:
+**never break what already works; every new feature is individually toggleable and
+individually testable.**
+
+---
+
+## 1. What this server is
+
+A Hono + TypeScript app on Cloudflare Workers: auth, API keys, apps, a generic
+database, webhooks, events, **realtime rooms on Durable Objects**, email delivery,
+an **AI agent that calls tools on the caller's own resources**, and now **RAG over
+the caller's own documents**. One worker, D1 for state, Workers AI for models,
+Groq for the smart model.
+
+Stack facts that matter:
+- **Only the Mistral 7B LoRA runs on this Cloudflare account** (`@cf/mistral/mistral-7b-instruct-v0.2-lora`). Every other *chat* model id returns 5007.
+- **Embeddings DO run**: `@cf/baai/bge-m3` → 200, 1024 dims, verified live
+  (`cos(chelsea, the blues)=0.456` vs `cos(chelsea, bread)=0.309`).
+  `@cf/google/embeddinggemma-2` returns 502 (different input schema — don't use it).
+- The smart model is **Groq `openai/gpt-oss-120b`** via `EXTERNAL_AI_*` vars.
+  `llama-3.3-70b-versatile` is NOT available on this key. `EXTERNAL_AI_FALLBACK=true`
+  means any provider failure silently falls back to the LoRA and the response says
+  `fallback: 'local'`.
+
+## 2. Architecture
+
+```
+src/
+  index.ts                  app assembly + every route mount + the scheduled cron
+  types.ts                  Bindings/Variables — every env var is declared HERE
+  middleware/
+    auth.ts                 jwtAuth (JWT *or* key), authOrApiKey, assertTokenFresh
+    rate-limit.ts           per-IP/per-key, X-RateLimit-* headers
+    idempotency.ts          Idempotency-Key replay protection
+  routes/
+    auth.ts  api-keys.ts  api-keys-default.ts  apps.ts  items.ts  webhooks.ts
+    events.ts  rooms.ts  admin.ts  profile.ts  ai.ts  ai-agent.ts  ai-docs.ts
+  lib/
+    db.ts                   the D1 access layer, ensureXxxTables (idempotent ALTERs)
+    ai.ts  ai-external.ts    LOra + Groq/fallback, chatWithFallback
+    ai-agent.ts → ai-tools.ts  tool catalog, intent router, executor, composers
+    ai-docs.ts               RAG: extract → normalize → chunk → embed → search
+    ai-memory.ts  ai-quota.ts  b2.ts  rooms.ts  random.ts  events.ts
+durable-objects/ChatRoom.ts  WebSocket fanout on the Hibernation API
+test-ui/                    the console (served from the v3.1 Pages repo)
+tests/                      test-v4.mjs (full), test-new.mjs (focused), test-rag.mjs
+```
+
+**Route mounting order matters.** `app.use(...)` middleware registered *after* a
+route never sees it. The idempotency middleware is mounted *before* the route mounts.
+
+### The auth model (the thing that cost the most debugging time)
+- `jwtAuth` binds **either** credential — **JWT first, API key as fallback**.
+  `bindKeyIdentity()` synthesizes `c.set('user', {sub, email, role, via_key:true})`
+  from the key's user row, so every identity route (`/auth/me`, `/profile/me`, keys,
+  apps, webhooks) works with a key alone.
+- `assertTokenFresh` **skips the pv check for `via_key` identities** — the key itself
+  is the freshness proof (revoking a key deletes it).
+- The console sends **both** headers and refreshes an expired JWT once and retries
+  (`api()` in `test-ui/assets/app.js`).
+
+### The AI agent (how it actually works)
+There is no native tool-calling on this account, so the agent uses a **JSON protocol**:
+the system prompt (which must sit **LAST** among system messages, and whose wording is
+frozen — two "improved" rewrites made the model describe tools instead of calling them)
+instructs `{"tool":"name","args":{}}`; the server parses, executes **as the caller**,
+pushes results onto the wire, and loops (max `AI_AGENT_MAX_STEPS`=4).
+
+Answer pipeline, in order — **this order is load-bearing**:
+1. `routeIntents()` → deterministic router for obvious phrasings (no model call)
+2. the model loop (can run several tools per turn, `follow_up` self-heals)
+3. the **conversational tail** — the model *speaks* from real tool results and suggests
+   a next step (`AI_AGENT_SPEAK`)
+4. `composeAnswer()` / `composeAdminAnswer()` — the fallback when the model is silent
+5. the **TRUTH GUARDRAIL LAST** — only *adds* what the final answer is missing:
+   the created key line + "Save it now", and the real status of failed steps (⚠)
+   It must never pre-empt the composed answer.
+
+### RAG (v4.9.0, new)
+`POST /api/v1/ai/docs` (raw bytes with `X-Doc-Title`/`X-Doc-Name` headers, or JSON
+`{title, text}`) → extract (unpdf for pdf, TextDecoder otherwise) → `normalizeText`
+(**blank lines are load-bearing** — chunkText splits on them) → `chunkText` (~1500
+chars, 200 overlap, paragraph-aware) → embed every chunk with bge-m3 → store
+`ai_docs` / `ai_doc_chunks` / `ai_doc_vectors` (base64 Float32).
+`POST /:id/ask` embeds the question with `EMBED_QUERY_PREFIX`, searches with
+**hybrid ranking** (cosine + 0.18 × keyword bonus), refuses honestly below 0.25, and
+answers only from the passages it quotes.
+Kill switches: `AI_DOCS_ENABLED`, `AI_TOOL_DOCS_ENABLED`, `DEFAULT_EMBED_MODEL`.
+
+## 3. HTML file status (read before touching the console)
+
+| File | State | Works | Needs |
+|---|---|---|---|
+| `test-ui/ai.html` | synced to v4.9.0 | agent playground, model dropdown, tools loader, **Documents card** (paste/upload/list/delete/ask), admin quick-buttons | nothing known |
+| `test-ui/assets/app.js` | synced | `api()` sends both credentials + refreshes an expired JWT once; `rawBody` opt for uploads | nothing known |
+| `test-ui/auth.html` | synced | login/register, biodata card, `me()` explains a 401 instead of dumping JSON | nothing known |
+| `test-ui/index.html`, `status.html`, `sandbox.html`, `database.html`, `webhooks.html`, `rooms.html`, `admin.html`, `profile.html`, `apps.html`, `api-keys.html` | unchanged this round | existing features | — |
+
+**Pages sync is manual and easy to forget.** The console is served from
+`C:\Users\Temiloluwa\universal-api-server-v3.1` (repo `universal-api-server-v3.1`,
+GitHub Pages). After changing any `test-ui/*` file: `cp` it into the v3.1 repo,
+commit, push, then tell Temiloluwa to **hard-refresh (Ctrl+Shift+R)** — a cached
+`app.js` is the #1 cause of "it still shows the old behaviour".
+Pages lag: 15–30 s after push (append `?cb=<epoch>` to bypass).
+
+## 4. Test results
+
+| Suite | What | Result |
+|---|---|---|
+| `tests/test-rag.mjs` (+ `run-rag.sh`) | v4.9.0 RAG, new | **27 passed / 0 failed** |
+| `tests/test-new.mjs` (+ `run-new.sh`) | the v4.8.x surfaces (agent, admin, auth) | **27 passed / 0 failed** |
+| `tests/test-v4.mjs` | the full suite (run on tag days only) | 259 asserts; last run 259/3 — three OLD failures, see below |
+
+**The three full-suite failures (pre-existing, not caused by RAG):**
+1. `owner account found in the user list — got undefined`
+2. `a full admin cannot delete an owner → 409 target_is_owner — got 404`
+3. the room WebSocket `1006` flake — a *client-side* Node artifact under suite load;
+   the identical member-socket path passes in isolated probes.
+
+## 5. How to run tests (Temiloluwa's standing rule)
+
+**Never re-run the whole suite after a single feature.** Use the focused runner:
+```bash
+bash tests/run-rag.sh     # RAG surfaces   (~2 min)
+bash tests/run-new.sh     # agent/admin/auth surfaces (~2 min)
+bash tests/run-new.sh && bash tests/run-rag.sh   # both
+```
+Each one deploys a temp build with `TURNSTILE_ENABLED:"false"`, waits for readiness,
+runs, then **restores production** (Turnstile back ON). The full `test-v4.mjs`
+(~10 min, hits the 200/h register limiter) is for tag days only.
+
+After a temp deploy, always confirm the shield is back:
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" -X POST \
+  "$BASE/api/v1/auth/register" -H 'Content-Type: application/json' \
+  -d '{"email":"x@example.com","password":"TestPass-123"}'   # must be 400/403, never 201
+```
+
+## 6. Known bugs / rough edges
+
+1. **Admin list returns no rows** — `admin.get('/users')` returns nothing for the
+   owner lookup (failures 1–2 above). `src/routes/admin.ts` reads
+   `SELECT id, email, role, status, created_at … FROM users ORDER BY created_at DESC LIMIT ?`.
+   Untested hypothesis: the users table has ~670 rows of test junk, and the 500-row
+   cap plus a limiter interplay pushes recent users past the window.
+2. **Chunker is dumb about tables/lists** — a markdown table or CSV splits mid-row.
+   `chunkText` is paragraph-aware only.
+3. **Vectors in D1 don't scale** — fine at hundreds of chunks; past that, move
+   `searchChunks()` to a Cloudflare **Vectorize** binding (only that function changes).
+4. **No re-indexing** — editing a document means delete + re-upload.
+5. **PDF is unpdf only** — no OCR, scanned PDFs yield nothing.
+6. **`/_speakprobe`** — a temporary diagnostic from the v4.8.7 debugging; verify it is
+   gone from `src/index.ts` before the next tag.
+7. **DB hygiene** — the users table holds ~670 rows of test junk. Prune `@example.com`
+   rows at the next cleanup.
+
+## 7. Rules for updating this codebase
+
+1. **Read the real contract first.** Open the source file before writing a client.
+2. **Assert every anchor in a python script; never write over a source file with
+   write_file.** It has silently replaced whole files twice. Use `patch` for small
+   edits, a script that asserts each anchor for structural ones, and `git checkout`
+   to recover.
+3. **`npx tsc --noEmit` before claiming anything.** A worker that does not compile
+   deploys as a 1101.
+4. **Every feature gets a kill switch** in `wrangler.toml` + `src/types.ts`, and it is
+   read at request time, not boot time.
+5. **Run the focused suite after each feature**; run the full suite before a tag.
+6. **Never reorder the answer pipeline** (section 2) without re-running the agent
+   tests — the guardrail position and the composer position are both load-bearing.
+7. **No `innerHTML` with untrusted content** — `textContent` / `replaceChildren` / `esc()`.
+8. **Secrets never appear in code, commits, summaries or this file.** Temiloluwa sets
+   them himself with `npx wrangler secret put <NAME>`.
+9. **Delete scratch scripts the moment they have run** (~/AppData/Local/hermes/cache/scratch).
+   He has asked twice.
+10. **Update `CHANGELOG.md`, bump the tag, and re-sync `test-ui/`** as one atomic step.
+
+## 8. Roadmap
+
+Near term (his list): SDK publish · email verification + 2FA · conversation search &
+sharing · usage metering · notifications · teams · social login.
+See `UPGRADE_DIRECTIONS.md` for the strategic version.
