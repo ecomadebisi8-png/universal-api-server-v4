@@ -34,15 +34,23 @@ import {
 import { getDailyUsage, checkQuota } from './ai-quota'
 import { generateApiKeyPlain, hashApiKey } from './random'
 import { publishEvent } from './events'
+import { EMBED_QUERY_PREFIX, searchChunks, getDocRow } from './ai-docs'
 
 export interface ToolEnv {
   DB: D1Database
-    AI_TOOLS_ENABLED?: string
-    /** v4.8.6: the caller's account biodata feature switch */
-    ACCOUNT_BIODATA_ENABLED?: string
+  /** the Workers AI binding (embedding for RAG) — optional in unit tests */
+  AI?: { run(model: string, input: unknown): Promise<unknown> }
+  AI_TOOLS_ENABLED?: string
+  /** v4.9.0: the RAG master switch + the embedding model */
+  AI_DOCS_ENABLED?: string
+  DEFAULT_EMBED_MODEL?: string
+  /** v4.8.6: the caller's account biodata feature switch */
+  ACCOUNT_BIODATA_ENABLED?: string
   AI_TOOL_KEYS_ENABLED?: string
   /** who_am_i — the caller's own identity + admin level */
   AI_TOOL_IDENTITY_ENABLED?: string
+  /** v4.9.0: the search_docs tool */
+  AI_TOOL_DOCS_ENABLED?: string
   /** the hidden admin-only tool group (v4.8.5+, never visible to normal users) */
   AI_TOOL_ADMIN_ENABLED?: string
   AI_TOOL_DATA_ENABLED?: string
@@ -94,7 +102,7 @@ export interface ToolDef {
   description: string
   parameters: Record<string, unknown>
   /** group the tool belongs to (its kill switch) */
-  group: 'keys' | 'identity' | 'admin' | 'data' | 'conversations' | 'quota'
+  group: 'keys' | 'identity' | 'admin' | 'data' | 'documents' | 'conversations' | 'quota'
   /** destructive tools are still allowed but announced in the agent log */
   write?: boolean
 }
@@ -159,9 +167,23 @@ export const TOOL_CATALOG: ToolDef[] = [
   // NOT tools — a per-user tool must only touch the caller's own resources.
   s('list_apps', 'List the apps the caller owns.', {}),
   {
+      name: 'search_docs',
+      description: "Search the caller's uploaded documents for passages about a topic, or (with doc_id) inside one document. Returns the matching passages with their titles — use it whenever the user asks about something they uploaded ('what does my contract say about…').",
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'What to look for' },
+          doc_id: { type: 'string', description: 'Optional: limit the search to one document id' },
+          limit: { type: 'number', description: 'How many passages (default 4, max 8)' },
+        },
+        required: ['query'],
+      },
+      group: 'documents',
+    },
+    {
     name: 'list_conversations',
-    description: "List the caller's saved AI conversations (titles + message counts).",
-    parameters: { type: 'object', properties: {}, required: [] },
+  description: "List the caller's saved AI conversations (titles + message counts).",
+  parameters: { type: 'object', properties: {}, required: [] },
     group: 'conversations',
   },
   {
@@ -176,6 +198,7 @@ function groupEnabled(env: ToolEnv, group: ToolDef['group']): boolean {
   if (env.AI_TOOLS_ENABLED === 'false') return false
   if (group === 'keys') return env.AI_TOOL_KEYS_ENABLED !== 'false'
   if (group === 'identity') return env.AI_TOOL_IDENTITY_ENABLED !== 'false'
+  if (group === 'documents') return env.AI_TOOL_DOCS_ENABLED !== 'false'
   if (group === 'admin') return env.AI_TOOL_ADMIN_ENABLED !== 'false'
   if (group === 'data') return env.AI_TOOL_DATA_ENABLED !== 'false'
   if (group === 'conversations') return env.AI_TOOL_CONVERSATIONS_ENABLED !== 'false'
@@ -319,6 +342,28 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
                 summary: `identified the caller${((bio as any)?.email || ctx.email) ? ` (${(bio as any)?.email ?? ctx.email})` : ''}`,
               }
             }
+      case 'search_docs': {
+        const query = String(args.query ?? '').trim()
+        if (!query) return { ok: false, content: 'A query is required.', summary: 'docs miss' }
+        if (ctx.env.AI_DOCS_ENABLED === 'false') return { ok: false, content: 'AI documents are disabled on this server.', summary: 'docs off' }
+        const docId = args.doc_id ? String(args.doc_id) : undefined
+        if (docId) {
+          const doc = await getDocRow(ctx.env.DB, ctx.userId, docId)
+          if (!doc) return { ok: false, content: `No document with the id ${docId} in your library.`, summary: 'docs miss' }
+        }
+        const embModel = ctx.env.DEFAULT_EMBED_MODEL || '@cf/baai/bge-m3'
+        const emb = await ctx.env.AI?.run(embModel, { text: [EMBED_QUERY_PREFIX + query] })
+        const first = ((emb as any)?.data ?? [])[0]
+        const qvec = first?.embedding ?? first
+        if (!Array.isArray(qvec)) return { ok: false, content: 'The embedding model is unavailable right now.', summary: 'embed down' }
+        const hits = await searchChunks(ctx.env.DB, ctx.userId, qvec as number[], { docId, limit: Math.min(Number(args.limit ?? 4), 8), query })
+        if (hits.length === 0) return { ok: false, content: `Nothing about "${query}" was found in your documents.`, summary: 'no hits' }
+        return {
+          ok: true,
+          content: clip(hits.map((h) => ({ from: h.title, chunk: h.position, score: Number(h.score.toFixed(3)), passage: h.text.slice(0, 1200) }))),
+          summary: `found ${hits.length} passage${hits.length === 1 ? '' : 's'} about that`,
+        }
+      }
       case 'list_apps': {
         const rows = await listAppRows(ctx.env.DB, ctx.userId)
         return {
@@ -404,6 +449,15 @@ export function routeIntents(text: string): Array<{ name: string; args: Record<s
   if (wants(['who am i', 'whoami', 'my details', 'my identity', 'what can you see', 'what do you see', 'my account'])
       || /\bwho\s+am\s+i\b/i.test(t)) {
     out.push({ name: 'who_am_i', args: {} })
+  }
+  // v4.9.0 documents: "search my docs for X" / "what does my contract say about Y"
+  if (wants(['search my docs', 'search my documents', 'in my documents', 'in my doc', 'from my files', 'what does my doc', 'what does my contract', 'what does the file', 'according to my'])
+      && !wants(['create', 'delete', 'upload'])) {
+    const q = text.match(/(?:about|for|say about|says about|on)\s+(.{3,120})$/i)?.[1] ?? ''
+    const args: Record<string, unknown> = { query: q || text.slice(0, 120) }
+    const which = text.match(/doc(?:ument)?\s+([0-9a-f]{6,40})/i)
+    if (which) args.doc_id = which[1]
+    out.push({ name: 'search_docs', args })
   }
   // conversations / apps
   if (wants(['list', 'show', 'my']) && /\b(conversations?|chats?)\b/.test(t) && !wants(['create', 'delete', 'new'])) {

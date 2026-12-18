@@ -119,6 +119,33 @@
         <div class="chat-thread" id="agent-thread"><div class="console-empty">// tool steps and answers appear here</div></div>
       </div>
 
+      <!-- v4.9.0: RAG over your own documents -->
+      <div class="card">
+        <div class="card-title">📄 Your documents <span class="small muted" id="docs-count"></span></div>
+        <div class="card-desc">Upload a PDF / text / markdown file (or paste text), then ask questions about it — the answer quotes the passages it used, with the document named. Only you can see your documents.</div>
+        <div class="row">
+          <div class="field" style="flex:1"><label for="doc-title">Title</label><input class="input" id="doc-title" placeholder="my contract"></div>
+        </div>
+        <div class="field"><label for="doc-text">Paste text</label><textarea class="input" id="doc-text" rows="3" placeholder="…or paste the text here instead of uploading a file"></textarea></div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn" style="flex:none" onclick="saveDoc()">Index as a document</button>
+          <span class="grow"></span>
+          <span class="hint">or</span>
+        </div>
+        <div class="row">
+          <input class="input" id="doc-file" type="file" style="flex:1">
+          <button class="btn ghost" style="flex:none" onclick="uploadDoc()">Upload + index</button>
+        </div>
+        <div class="divider"></div>
+        <div class="record-grid" id="docs-grid"><div class="console-empty">// your documents appear here</div></div>
+        <div class="divider"></div>
+        <div class="row">
+          <div class="field" style="flex:1"><label for="doc-ask-input">Ask one of your documents</label><input class="input" id="doc-ask-input" placeholder="what does it say about termination?"></div>
+          <button class="btn primary" style="flex:none" onclick="askDoc()">Ask</button>
+        </div>
+        <div class="chat-thread" id="docs-answer" style="margin-top:8px"><div class="console-empty">// the grounded answer and its sources appear here</div></div>
+      </div>
+
       <div class="card">
         <div class="card-title">🗺️ Endpoints</div>
     <div class="endpoint-terms">
@@ -650,6 +677,73 @@ async function sendChat() {
     row.style.cssText = 'font-family:var(--mono, monospace);font-size:12px;color:var(--cyan);padding:2px 0'
     row.textContent = `⚙ ${s.tool} → ${s.ok ? 'ok' : 'failed'} — ${s.summary}`
     return row
+  }
+
+  /* -- v4.9.0: documents (RAG) -- */
+  async function loadDocs() {
+    const r = await api('GET', '/api/v1/ai/docs')
+    consoleLog('console', 'GET', '/api/v1/ai/docs', r)
+    const docs = r.data?.docs ?? []
+    document.getElementById('docs-count').textContent = docs.length ? `${docs.length} document${docs.length === 1 ? '' : 's'}` : ''
+    renderCards('docs-grid', docs, [
+      { label: 'title', get: (d) => d.title, color: () => 'var(--cyan)' },
+      { label: 'kind', get: (d) => d.kind },
+      { label: 'status', get: (d) => d.status, color: (d) => d.status === 'ready' ? 'var(--green)' : 'var(--red)' },
+      { label: 'chunks', get: (d) => String(d.chunk_count ?? 0) },
+      { label: 'size', get: (d) => d.bytes ? `${(d.bytes / 1024).toFixed(0)} KB` : '—' },
+      { label: 'indexed', get: (d) => String(d.created_at ?? '').slice(0, 19) },
+      { label: 'actions', get: (d) => d.status === 'ready' ? `<button class="btn small ghost" onclick="useDoc('${d.id}')">use</button> <button class="btn small danger" onclick="deleteDoc('${d.id}')">delete</button>` : `<button class="btn small danger" onclick="deleteDoc('${d.id}')">delete</button>` },
+    ])
+  }
+
+  async function saveDoc() {
+    const text = document.getElementById('doc-text').value.trim()
+    if (!text) return toast('err', 'Nothing to save', 'Paste some text first')
+    const r = await api('POST', '/api/v1/ai/docs', { title: document.getElementById('doc-title').value.trim() || 'pasted note', text })
+    consoleLog('console', 'POST', '/api/v1/ai/docs', r)
+    if (r.status === 200) { toast('ok', 'Indexed', `${r.data?.doc?.chunk_count ?? 0} chunks — ready to ask`); document.getElementById('doc-text').value = ''; loadDocs() }
+    else toast('err', 'Indexing failed', r.data?.message ?? r.data?.error ?? '')
+  }
+
+  async function uploadDoc() {
+    const file = document.getElementById('doc-file').files?.[0]
+    if (!file) return toast('err', 'No file', 'Choose a file first')
+    const title = document.getElementById('doc-title').value.trim() || file.name
+    const r = await api('POST', '/api/v1/ai/docs', await file.arrayBuffer(), {
+      headers: { 'X-Doc-Title': title, 'X-Doc-Name': file.name },
+      rawBody: true,
+    })
+    consoleLog('console', 'POST', '/api/v1/ai/docs (upload)', r)
+    if (r.status === 200) { toast('ok', 'Uploaded + indexed', `${r.data?.doc?.chunk_count ?? 0} chunks — ready to ask`); loadDocs() }
+    else toast('err', 'Upload failed', r.data?.message ?? r.data?.error ?? '')
+  }
+
+  function useDoc(id) {
+    document.getElementById('doc-ask-input').dataset.docId = id
+    toast('info', 'Document selected', 'Your questions now go to that document')
+  }
+
+  async function deleteDoc(id) {
+    const r = await api('DELETE', `/api/v1/ai/docs/${id}`)
+    consoleLog('console', 'DELETE', `/api/v1/ai/docs/${id}`, r)
+    if (r.status === 200) { toast('ok', 'Deleted', 'The document and its chunks are gone'); loadDocs() }
+    else toast('err', 'Delete failed', r.data?.error ?? '')
+  }
+
+  async function askDoc() {
+    const input = document.getElementById('doc-ask-input')
+    const question = input.value.trim()
+    if (!question) return toast('err', 'Empty', 'Ask something first')
+    const docId = input.dataset.docId
+    if (!docId) return toast('err', 'No document selected', 'Load your documents and hit “use” on one')
+    const out = document.getElementById('docs-answer')
+    out.textContent = 'asking…'
+    const r = await api('POST', `/api/v1/ai/docs/${docId}/ask`, { question })
+    consoleLog('console', 'POST', `/api/v1/ai/docs/${docId}/ask`, r)
+    if (r.status !== 200) { out.textContent = r.data?.error ?? r.data?.message ?? 'the ask failed'; return }
+    const sources = (r.data?.sources ?? []).map((s) => `— ${s.title} · chunk ${s.position} · score ${s.score}`).join('\n')
+    out.textContent = `${r.data.answer}\n\nSources:\n${sources || '(none)'}`
+    input.value = ''
   }
 
   async function askAgent(preset) {

@@ -89,11 +89,16 @@ export type Bindings = {
   EXTERNAL_AI_API_KEY?: string
   EXTERNAL_AI_MODEL?: string
   AI_AGENT_MAX_STEPS?: string
+  /** v4.9.0: the embedding model the RAG pipeline uses */
+  DEFAULT_EMBED_MODEL?: string
   /** v4.8.7: false = raw composed answers again (no conversational tail) */
   AI_AGENT_SPEAK?: string
   AI_TOOL_KEYS_ENABLED?: string
   /** who_am_i — the caller's own identity + admin level */
   AI_TOOL_IDENTITY_ENABLED?: string
+  /** v4.9.0: RAG over the caller's documents */
+  AI_DOCS_ENABLED?: string
+  AI_TOOL_DOCS_ENABLED?: string
   /** v4.8.6: the account biodata feature (name/age/bio/…). false = off. */
   ACCOUNT_BIODATA_ENABLED?: string
   /** v4.8.6: let the AI see the caller's biodata in chats. false = off. */

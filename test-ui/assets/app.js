@@ -137,7 +137,7 @@ async function tryRefreshOnce() {
 
 async function api(method, path, body, opts = {}) {
   const headers = { ...(opts.headers || {}) }
-  if (body !== undefined && body !== null) headers['Content-Type'] = 'application/json'
+  if (body !== undefined && body !== null && !opts.rawBody) headers["Content-Type"] = "application/json"
   if (!opts.noAuth) {
     // v4.8.7: send BOTH credentials whenever both exist. The server prefers the
     // JWT when it sees one, so user actions still run as the user, while
@@ -156,7 +156,8 @@ async function api(method, path, body, opts = {}) {
     res = await fetch(`${Store.base}${path}`, {
       method,
       headers,
-      body: body === undefined || body === null ? undefined : JSON.stringify(body),
+      // rawBody: send bytes as-is (file uploads), not JSON
+      body: body === undefined || body === null ? undefined : (opts.rawBody ? body : JSON.stringify(body)),
     })
   } catch (e) {
     return { status: 0, data: { error: 'Network error', message: String(e) }, ms: 0, raw: null, netError: true }

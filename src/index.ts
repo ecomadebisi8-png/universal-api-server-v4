@@ -34,6 +34,7 @@ import events from './routes/events'
 import ai from './routes/ai'
 import aiConversations from './routes/ai-conversations'
 import aiAgent from './routes/ai-agent'
+import aiDocs from './routes/ai-docs'
 import openaiCompat from './routes/openai-compat'
 import apiKeysDefault from './routes/api-keys-default'
 import apps from './routes/apps'
@@ -208,6 +209,7 @@ app.route('/api/v1/profile', profile)
 // /api/v1 with authOrApiKey on '*', so it would otherwise 401 unauthenticated
 // requests to the public AI catalog (/api/v1/ai/models) and /v1 routes.
 app.route('/api/v1/ai', ai)
+app.route('/api/v1/ai/docs', aiDocs)
 // v3.6: persistent conversations + user memory — specific prefixes BEFORE
 // the events catch-all, same rule as ai/openai-compat.
 app.route('/api/v1/ai', aiConversations)

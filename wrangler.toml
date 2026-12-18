@@ -111,6 +111,10 @@ AI_AGENT_MAX_STEPS = "4"
 AI_AGENT_SPEAK = "true"
 AI_TOOL_KEYS_ENABLED = "true"
 AI_TOOL_IDENTITY_ENABLED = "true"
+# v4.9.0: RAG over the caller's own documents
+AI_DOCS_ENABLED = "true"
+AI_TOOL_DOCS_ENABLED = "true"
+DEFAULT_EMBED_MODEL = "@cf/baai/bge-m3"
 # v4.8.6: account biodata (name/age/bio/…) — saved in settings, read by the agent
 ACCOUNT_BIODATA_ENABLED = "true"
 # v4.8.6: let the AI see the caller's biodata in chats ("what is my name?")
