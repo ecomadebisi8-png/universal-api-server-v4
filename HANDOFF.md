@@ -169,6 +169,29 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST \
    `admins` table from old suite runs — those grants give real admin powers to junk
    `@example.com` accounts until revoked. `wrangler d1 execute --remote` hangs on this
    machine, so pruning goes through the admin API (list → delete) or the D1 console.
+8. **`DELETE /api/v1/db/items/:id` has NO ownership check** — any authenticated caller
+   can delete any item (verified in `src/routes/database.ts`; the file's own header calls
+   items "a shared resource", so it reads as a design choice, not a bug — but it is an
+   authorization gap for a multi-tenant store and should be an explicit decision: either
+   document it as intentional or add ownership scoping.
+9. **The webhook `EVENT_TYPES` whitelist is behind the bus** — 17 subscribable types, but
+   the server also publishes `room.message`, `admin.granted`, `ai.request`,
+   `ai.quota_exceeded`, `ai.doc_indexed/asked/deleted`, `user.logout_all` and
+   `user.password_reset`, none of which can be subscribed (verified in `src/lib/events.ts`).
+   New publishers are expected to be added to the whitelist.
+10. **`openapi.ts` is behind the routes** — no `rooms` paths (v4.4), no webhook `inbox`
+    path (v3.8), no ai-docs/RAG paths (v4.9), and `/ai/chat` still documents a stale model
+    default while `ai.ts` actually serves the external model. Fix this BEFORE any SDK
+    regeneration work — SDKs generate from this spec.
+11. **Two `admin_audit` schemas** — `ai-tools-admin.ts`'s local `audit()` creates the table
+    with a different shape (INTEGER id, `actor_user_id`) than `lib/db.ts`'s `writeAudit`
+    (TEXT id, actor_id/actor_email/detail). On a fresh DB whichever CREATE runs first wins.
+    Worth unifying before it bites.
+12. **`PATCH /profile/me` biodata has no per-field length caps** — the zod caps exist only
+    on register; db.ts's `updateUserBiodata` coerces/clamps some fields. Tighten or accept.
+13. Minor, noted by the deep read: `db.ts` creates `route_limits` twice (harmless duplicate
+    CREATE IF NOT EXISTS), and `admin.ts` has a mid-file `import` (works via ESM hoisting,
+    refactor hazard).
 
 ## 7. Rules for updating this codebase
 
